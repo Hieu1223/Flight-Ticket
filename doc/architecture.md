@@ -12,7 +12,7 @@ Self-contained overview of the flight ticket server (C++20 coroutines, TCP) and 
 | Mux | Map `type` string → `HandlerFunction*` | process-wide, static |
 | Session store | `sessionId → SessionObject` map behind its own mutex; guest sessions exist before login | process-wide |
 | Handler coroutine | Execute one command against stores, emit exactly one terminal response (plus events) | per request |
-| Notification dispatcher | Route `NOTIFICATION_EVENT` pushes to the subscriber's connection by `sessionId` | per subscription |
+| Notification queue | Per-user, per-queue event store; publish, look up pending events, ack delivered ones | process-wide (SQLite) |
 | Stores | users, flights, bookings, tickets, ledger, airports | SQLite database, one connection behind a mutex |
 
 ## Request flow
@@ -56,10 +56,10 @@ One handler = one `type`. The pair is constructed fresh for each request, before
 
 ## Sessions
 
-A `SessionObject` holds: `sessionId`, `userId` (null for guest), role, and subscription handles pointing at the live connection's write channel (per-handler writers are ephemeral, so event pushes go through the connection, not a request's writer). The store maps `sessionId → SessionObject` and has a mutex for map-level operations (lookup, insert, rotate).
+A `SessionObject` holds: `sessionId`, `userId` (null for guest), role, and active subscriptions (queue name + the live write channel; events themselves come from the user's notification queue, not the session). The store maps `sessionId → SessionObject` and has a mutex for map-level operations (lookup, insert, rotate).
 
 - REGISTER/LOGIN **rotate** the session id: create a new `SessionObject` under a fresh id and retire the old one, so the client must take `sessionId` from the response.
-- Logout is implicit: closing the socket drops the session's writer and unsubscribes its notifications.
+- Logout is implicit: closing the socket ends the session's subscriptions (unacked events stay queued); the session itself retires with the id rotation or connection close.
 
 ### Session Locking Rule
 
@@ -81,21 +81,35 @@ Lock order to avoid deadlock when both are needed: session-store map mutex → s
 | `SessionObject` fields | per-session mutex | per session |
 | Flight inventory (`seatCount`) | per-flight mutex | per flight |
 | Balance / ledger | per-user mutex | per user |
-| SQLite connection (all tables) | global db mutex | global |
+| SQLite connection (all tables, notification queue) | global db mutex | global |
 
 Booking is the only cross-resource write path; it locks flight → user (consistent order everywhere). Money and seats are reserved in one SQLite transaction before the `BOOK_FLIGHT` response is written.
 
 ## Notifications
 
+Each user has one persistent notification queue per queue name (currently `BackLog`), stored in SQLite. There is no routing dispatcher; handlers publish, subscribers pull.
+
 ```text
-NOTIFICATION_SUB(queue) ──> doACK ──> subscription registered (sessionId → queue)
-        business event (charge, cancel, flight grounded)
-                │
-                v
-dispatcher: look up subscribers by userId/sessionId ──> writeEvent on each live connection
+business handler (charge, cancel, flight grounded)
+        │ publish(userId, "BackLog", payload)
+        v
+notification queue ── pending events persisted until acked
+        ^                         ^
+        │ ack(eventId)            │ fetchPending(userId, "BackLog")
+        │                         │
+NOTIFICATION_SUB handler: doACK ──drain pending──> writeEvent per event
+                           live tail: wait on the queue, write + ack each event
 ```
 
-Events carry the original subscription request `id` so the client routes them to the right listener. If the subscriber's socket is closed, the event is dropped; the `BackLog` queue is reconstructed from `GET_TRANSACTION_HISTORY` + `LIST_BOOKINGS` on reconnect (at-most-once delivery).
+Queue interface:
+
+```CPP
+publish(userId, queueName, payload) -> eventId   // business handlers only
+fetchPending(userId, queueName) -> Event[]       // ordered by publish time
+ack(userId, queueName, eventId)                  // after the event is written to the socket
+```
+
+One subscription = one `(sessionId, queueName)` pair; a second `NOTIFICATION_SUB` for the same pair is rejected. The sub handler first drains `fetchPending`, then waits on the queue and writes + acks each new event until the socket or session closes. Events carry the original subscription request `id` so the client routes them to the right listener. If the socket closes mid-stream, unacked events stay in the queue and are redelivered on the next `NOTIFICATION_SUB` (at-least-once delivery).
 
 ## Client
 
@@ -117,5 +131,6 @@ Requests are pipelined; the client matches responses by `id`, and events by the 
 | bookings | bookingId | `Booking`, passenger snapshots, status |
 | tickets | ticketId | `Ticket`, backref to booking |
 | ledger | transactionId, per-user index | `Transaction[]`, append-only |
+| notification_events | eventId, per-(userId, queue) index | pending/acked event payloads |
 
 Everything lives in one SQLite database file: `users`, `airports`, `flights`, `flight_legs`, `flight_classes`, `bookings`, `passengers`, `tickets`, and an append-only `ledger`. Handlers share a single database connection guarded by a global db mutex — SQLite takes one writer at a time, so the connection is locked for the duration of each statement/transaction. The per-flight and per-user mutexes from the concurrency table stay on top of it to serialize multi-step read-modify-write flows (booking, refund) so no other handler interleaves between the read and the write.
