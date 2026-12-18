@@ -1,136 +1,71 @@
-# Architecture
+# Server Architecture
 
-Self-contained overview of the flight ticket server (C++20 coroutines, TCP) and its client. Message framing and the command list are defined in [protocol.md](protocol.md) and [commands.md](commands.md); domain entities in [flight_req.md](flight_req.md).
+The server accepts TCP connections and dispatches commands by request type. Business rules are defined in [flight_req.md](flight_req.md). Storage design is separate. This architecture describes the proposed connection and delivery model. [Protocol](protocol.md) and [commands](commands.md) still need to be aligned with it.
 
-## Components
-
-| Component | Responsibility | Lifetime |
-|---|---|---|
-| Connection loop | Accept TCP socket; spawn one I/O coroutine per connection | socket open→close |
-| `RequestReader` | Built per request (before mux): read the request line, parse JSON, validate envelope, extract `type` | per handler |
-| `ResponseWriter` | Built per request (before mux): serialize and write this request's response/event lines to the socket | per handler |
-| Mux | Map `type` string → `HandlerFunction*` | process-wide, static |
-| Session store | `sessionId → SessionObject` map behind its own mutex; guest sessions exist before login | process-wide |
-| Handler coroutine | Execute one command against stores, emit exactly one terminal response (plus events) | per request |
-| Notification queue | Per-user, per-queue event store; publish, look up pending events, ack delivered ones | process-wide (SQLite) |
-| Stores | users, flights, bookings, tickets, ledger, airports | SQLite database, one connection behind a mutex |
-
-## Request flow
+## Server components
 
 ```text
-Client ──TCP──> Connection loop
-                   │  (raw socket, no shared reader/writer)
-                   v
-               read one JSON line ──> envelope check
-                   │ type
-                   v
-        create RequestReader + ResponseWriter for this request
-                   │
-                   v
-               Session store ── sessionId ──> SessionObject*
-                   │
-                   v
-                 Mux[type] ──> Handler ──> spawn coroutine
-                                                │  locks session
-                                                │  reads/writes stores
-                                                v
-                                            ResponseWriter ──> client
-                                                │ disposed after handler finishes
-                                                v
-                                     loop reads the next request line
+                       +---------------------+
+                       | Connection acceptor |
+                       +----------+----------+
+                                  |
+                           CONNECT
+                                  v
+                       +---------------------+
+                       | Session registry    |
+                       +----------+----------+
+                                  |
+                                 owns
+                                  v
+        requests       +---------------------------------------+
+Client --------------> | SESSION (one current TCP socket)      |
+       <-------------- |                                       |
+        replies and    | Socket reader        Socket writer    |
+        SSE events     |      |                     ^          |
+                       |      |                Replay queue    |
+                       |      |                     ^          |
+                       +------|---------------------|----------+
+                              |                     |
+                        parsed Reader        command results
+                              v                     |
+                            [Mux]                   |
+                              |                     |
+                              v                     |
+                       [Request queue]              |
+                              |                     |
+                              v                     |
+                       [Fixed worker pool] ---------+
+
+Per-user event queue --> SSE task --> Same session replay queue
 ```
 
-```CPP
-Handler(const RequestReader*, ResponseWriter*, Session*)
-```
+The mux uses the request type to select a handler. The worker pool is shared across sessions. The session writer assigns sequence numbers when replies and SSE events enter its replay queue. It alone writes to the current socket.
 
-One handler = one `type`. The pair is constructed fresh for each request, before mux dispatch, and disposed when the handler's coroutine finishes; the connection loop then reads the next line. The handler receives the already-read/parsed request through its `RequestReader`, validates `data` into the payload struct, does its store work under the session lock rules, and terminates with exactly one `writeResponse` (or `writeEvent` for subscription pushes). Errors never close the socket; the connection survives any single bad request.
+## Sessions and connections
 
-## ResponseWriter
+- The first request on a new TCP socket is CONNECT. Without a sessionId, CONNECT creates a guest session. With a valid sessionId, it resumes that session using the client's lastProcessedSeq. An unknown or expired ID returns an error. An open socket alone creates no session.
+- The connection layer handles CONNECT before dispatching session commands. The CONNECT result is a connection-control reply outside the replay sequence. On resume, it precedes replay. LOGIN authenticates the existing guest session and retains its session ID. A session represents at most one user.
+- The session owns its reader, writer, replay queue, and current socket. During reconnect, it stops writes, retires the old socket, and completes the handoff before resuming the writer. Late callbacks from the old socket cannot affect the replacement.
+- A socket error preserves the session, its active handlers, and queued frames. A clean close logs the user out and discards queued frames. The server treats orderly TCP EOF as a clean close and transport errors and I/O timeouts as socket failures.
+- A session expires after 15 consecutive minutes without a session read, session write, or held session lock. Releasing a held lock starts a fresh idle interval. Logout and expiry stop new dispatch, cancel queued work, signal running handlers to stop, and release connection resources. A completed business transaction remains committed when its session ends.
 
-| Method | Output | Use |
-|---|---|---|
-| `writeResponse(payload)` | full response: `id`, `sessionId`, `code`, `data` | terminal reply to a command |
-| `doACK()` | same shape, `data: null`, `code: 200` | accept a long/streaming command (e.g. `NOTIFICATION_SUB`) without answering it |
-| `writeEvent(payload)` | response routed to the original request `id`; `code` omitted | SSE-style pushes on an open subscription |
+## Request handling
 
-## Sessions
+- The session's socket reader reads complete frames. For each command it creates a Reader containing only that parsed request. The mux sends it to the matching session handler through a bounded request queue and a fixed, configurable pool shared by sessions.
+- A handler requires a live session. Its Reader is disposed of when the handler finishes. The session builds the response envelope after the handler returns, using the request ID captured at dispatch. The session writer sends it independently of the command workers.
+- The client uses the echoed request ID to match a reply to its command. Concurrent handlers can complete in a different order. Clients await a reply before issuing commands that depend on its result.
 
-A `SessionObject` holds: `sessionId`, `userId` (null for guest), role, and active subscriptions (queue name + the live write channel; events themselves come from the user's notification queue, not the session). The store maps `sessionId → SessionObject` and has a mutex for map-level operations (lookup, insert, rotate).
+## Outgoing sequence and replay
 
-- REGISTER/LOGIN **rotate** the session id: create a new `SessionObject` under a fresh id and retire the old one, so the client must take `sessionId` from the response.
-- Logout is implicit: closing the socket ends the session's subscriptions (unacked events stay queued); the session itself retires with the id rotation or connection close.
-
-### Session Locking Rule
-
-Each `SessionObject` provides a mutex for synchronizing concurrent access.
-
-- A handler **MUST acquire the Session mutex before its first read or write** to the SessionObject.
-- The handler **MUST hold the lock throughout all subsequent SessionObject reads and writes**.
-- The handler **MUST release the lock immediately after its final SessionObject read or write**.
-- No handler may access SessionObject data without holding its mutex.
-- The lock MUST NOT be held across coroutine suspension (`co_await`) or unrelated long-running operations.
-
-Lock order to avoid deadlock when both are needed: session-store map mutex → session-object mutex, never the reverse.
-
-## Concurrency model
-
-| Resource | Protected by | Granularity |
-|---|---|---|
-| Session store map | store mutex | global |
-| `SessionObject` fields | per-session mutex | per session |
-| Flight inventory (`seatCount`) | per-flight mutex | per flight |
-| Balance / ledger | per-user mutex | per user |
-| SQLite connection (all tables, notification queue) | global db mutex | global |
-
-Booking is the only cross-resource write path; it locks flight → user (consistent order everywhere). Money and seats are reserved in one SQLite transaction before the `BOOK_FLIGHT` response is written.
+- The session writer assigns each command reply or SSE event a session-wide seq starting at 1. It assigns the sequence and appends the complete frame to the replay queue in one synchronized operation.
+- Each request carries lastProcessedSeq, the highest consecutive server sequence the client has processed. A fresh CONNECT uses 0. The server applies this cumulative acknowledgment before admitting work to the request queue. It ignores older acknowledgments and rejects values above the highest sequence it has attempted to send.
+- A successful socket write leaves the frame in the replay queue. An acknowledgment removes frames only through the reported sequence.
+- On reconnect, the client discards any incomplete frame from the failed socket. After CONNECT succeeds, the writer replays every retained response and SSE event above lastProcessedSeq in sequence order, then sends newer frames. The client filters duplicates before dispatching replies or events.
+- The replay queue retains unacknowledged frames for the lifetime of the session. If capacity is limited, reserve space for replies from admitted work and pause new command admission and SSE intake when space runs out. The reader continues applying piggybacked acknowledgments while command admission is paused.
 
 ## Notifications
 
-Each user has one persistent notification queue per queue name (currently `BackLog`), stored in SQLite. There is no routing dispatcher; handlers publish, subscribers pull.
-
-```text
-business handler (charge, cancel, flight grounded)
-        │ publish(userId, "BackLog", payload)
-        v
-notification queue ── pending events persisted until acked
-        ^                         ^
-        │ ack(eventId)            │ fetchPending(userId, "BackLog")
-        │                         │
-NOTIFICATION_SUB handler: doACK ──drain pending──> writeEvent per event
-                           live tail: wait on the queue, write + ack each event
-```
-
-Queue interface:
-
-```CPP
-publish(userId, queueName, payload) -> eventId   // business handlers only
-fetchPending(userId, queueName) -> Event[]       // ordered by publish time
-ack(userId, queueName, eventId)                  // after the event is written to the socket
-```
-
-One subscription = one `(sessionId, queueName)` pair; a second `NOTIFICATION_SUB` for the same pair is rejected. The sub handler first drains `fetchPending`, then waits on the queue and writes + acks each new event until the socket or session closes. Events carry the original subscription request `id` so the client routes them to the right listener. If the socket closes mid-stream, unacked events stay in the queue and are redelivered on the next `NOTIFICATION_SUB` (at-least-once delivery).
-
-## Client
-
-Keepalive: one persistent socket per client session.
-
-```text
-Connect -> (REGISTER|LOGIN) -> store rotated sessionId -> subscribe BackLog -> issue commands
-```
-
-Requests are pipelined; the client matches responses by `id`, and events by the subscribed request's `id`. Reconnect replays LOGIN with stored credentials, then re-subscribes.
-
-## Storage
-
-| Store | Key | Holds |
-|---|---|---|
-| users | userId, username (unique) | profile, password hash, balance |
-| airports | iataCode | name, city, country |
-| flights | flightId | full `Flight` incl. legs, classes, seat inventory |
-| bookings | bookingId | `Booking`, passenger snapshots, status |
-| tickets | ticketId | `Ticket`, backref to booking |
-| ledger | transactionId, per-user index | `Transaction[]`, append-only |
-| notification_events | eventId, per-(userId, queue) index | pending/acked event payloads |
-
-Everything lives in one SQLite database file: `users`, `airports`, `flights`, `flight_legs`, `flight_classes`, `bookings`, `passengers`, `tickets`, and an append-only `ledger`. Handlers share a single database connection guarded by a global db mutex — SQLite takes one writer at a time, so the connection is locked for the duration of each statement/transaction. The per-flight and per-user mutexes from the concurrency table stay on top of it to serialize multi-step read-modify-write flows (booking, refund) so no other handler interleaves between the read and the write.
+- Each user has one queue named `<user_id>-event_queue`. An authenticated client starts an SSE-style stream with NOTIFICATION_SUB. Its acknowledgment and events carry the subscription request ID, and each gets its own session sequence number.
+- The subscription task uses an interruptible blocking wait on the event queue and submits output to the session writer. It occupies no command worker and holds no session lock while waiting.
+- During an SSE subscription, the client periodically sends KEEPALIVE carrying lastProcessedSeq, including while no commands are running. The session reader applies the acknowledgment immediately. KEEPALIVE uses no command worker and produces no queued reply.
+- A successful session resume retains the subscription and its request ID. Logout or expiry stops the subscription. Event queue persistence is specified separately.
