@@ -18,7 +18,7 @@
 | Command | Actor | Purpose |
 |---|---|---|
 | `LIST_AIRPORTS` | Any connected user, including guests | List airports for origin and destination selection. |
-| `SEARCH_FLIGHTS` | Any connected user, including guests | Find flights by route and departure window, with optional airline, class, and passenger count. |
+| `SEARCH_FLIGHTS` | Any connected user, including guests | Find flights using multiple filter objects in one request. |
 | `GET_FLIGHT` | Any connected user, including guests | Read full records for a list of flight IDs, including ordered legs and classes. |
 
 ### Booking, tickets, and account
@@ -295,9 +295,17 @@ The first page returned one airport at offset 0. Request offset 1 with the same 
 
 ## SEARCH_FLIGHTS
 
-Returns `{flights: FlightPreview[], offset, limit}`, ordered by departure time with flight ID as an internal tie-breaker. Each preview contains exactly `destination`, `flightNumber`, `origin`, `departTime`, `arriveTime`, and `classes`. Origin and destination are required. The departure window, airline, class, and passenger count are optional. Set `airline` to the airline designator used in the published flight number, such as VN. Results are SCHEDULED or BOARDING flights that can be sold. If a passenger count is provided, at least one matching class must have enough available seats.
+Returns `{flights: FlightPreview[], offset, limit}`, ordered by departure time with flight ID as an internal tie-breaker. Each preview contains exactly `destination`, `flightNumber`, `origin`, `departTime`, `arriveTime`, and `classes`. The request contains a nonempty `filters` array. Each filter object requires `origin` and `destination`. A flight must match all fields in at least one filter object. The server combines the matches, removes duplicates by scheduled flight ID, and sorts before applying the request's `offset` and `limit`. Results are SCHEDULED or BOARDING flights that can be sold.
 
-Search each route needed for the itinerary. Set OUTBOUND or RETURN on the flight picks when booking.
+| Field in each filter object | Match |
+|---|---|
+| `origin`, `destination` | Required airport codes for the route. |
+| `departAfter`, `departBefore` | Lower and upper bounds for departure time. Supply either or both. |
+| `airline` | Airline designator in the published flight number, such as VN. |
+| `classType` | Flight has the selected class. |
+| `passengerCount` | The selected class has enough available seats. If no class filter is supplied, at least one class must have enough seats for the whole party. |
+
+Include one filter object for each route you want to search. Set OUTBOUND or RETURN on the flight picks when booking.
 
 **Request**
 
@@ -307,14 +315,28 @@ Search each route needed for the itinerary. Set OUTBOUND or RETURN on the flight
   "requestId": "c-5",
   "sessionId": "s-77e0",
   "lastProcessedSeq": 4,
-  "origin": "HAN",
-  "destination": "NRT",
-  "airline": "VN",
-  "departAfter": "2026-12-20T00:00:00+07:00",
-  "departBefore": "2026-12-21T00:00:00+07:00",
-  "classType": "ECONOMY",
-  "passengerCount": 2,
-  "offset": 0, "limit": 1
+  "filters": [
+    {
+      "origin": "HAN",
+      "destination": "NRT",
+      "airline": "VN",
+      "departAfter": "2026-12-20T00:00:00+07:00",
+      "departBefore": "2026-12-21T00:00:00+07:00",
+      "classType": "ECONOMY",
+      "passengerCount": 2
+    },
+    {
+      "origin": "NRT",
+      "destination": "HAN",
+      "airline": "VN",
+      "departAfter": "2026-12-28T00:00:00+09:00",
+      "departBefore": "2026-12-29T00:00:00+09:00",
+      "classType": "ECONOMY",
+      "passengerCount": 2
+    }
+  ],
+  "offset": 0,
+  "limit": 2
 }
 ```
 
@@ -340,10 +362,24 @@ Search each route needed for the itinerary. Set OUTBOUND or RETURN on the flight
           "price": 16400000
         }
       ]
+    },
+    {
+      "destination": "HAN",
+      "flightNumber": "VN311",
+      "origin": "NRT",
+      "departTime": "2026-12-28T10:15:00+09:00",
+      "arriveTime": "2026-12-28T14:10:00+07:00",
+      "classes": [
+        {
+          "type": "ECONOMY",
+          "seatCount": 140,
+          "price": 15600000
+        }
+      ]
     }
   ],
   "offset": 0,
-  "limit": 1
+  "limit": 2
 }
 ```
 
