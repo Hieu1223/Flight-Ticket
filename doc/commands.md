@@ -1,55 +1,30 @@
 # Flight Ticket Commands
 
-[protocol.md](protocol.md) defines framing, envelopes, session lifecycle, replay, and pagination. [flight_req.md](flight_req.md) defines booking, itinerary, ticket, and refund rules. Each command shows its full request and response envelope. Examples are independent. Clients use their actual session ID, request ID, and last processed sequence.
+[flight_req.md](flight_req.md) defines the airline model. [protocol.md](protocol.md) defines the root JSON envelope, session lifecycle, and delivery rules. Every command below shows complete messages. The examples illustrate independent requests.
 
 ## Command inventory
 
-### Session and transport
+- **Session and notifications** [CONNECT](#connect), [REGISTER](#register), [LOGIN](#login), [KEEPALIVE](#keepalive), [NOTIFICATION_SUB](#notification_sub)
+- **Flight catalog and search** [LIST_AIRPORTS](#list_airports), [SEARCH_FLIGHTS](#search_flights), [GET_FLIGHT_STATS](#get_flight_stats), [GET_FLIGHT](#get_flight)
+- **Reservations** [RESERVE_PNR](#reserve_pnr), [GET_PNR](#get_pnr), [LIST_PNRS](#list_pnrs)
+- **Ticketing and balance** [LIST_TICKETS](#list_tickets), [CANCEL_TICKET](#cancel_ticket), [GET_BALANCE](#get_balance), [GET_TRANSACTION_HISTORY](#get_transaction_history)
+- **Flight administration** [CREATE_FLIGHT](#create_flight), [UPDATE_FLIGHT](#update_flight), [CANCEL_FLIGHT](#cancel_flight)
 
-| Command | Actor | Purpose |
-|---|---|---|
-| `CONNECT` | Any client | Create a guest session or resume an existing session. |
-| `REGISTER` | Guest | Create an account and authenticate the current session. |
-| `LOGIN` | Guest | Authenticate the current session. |
-| `KEEPALIVE` | Connected client | Acknowledge processed frames and renew the session idle timeout. |
+## Shared conventions
 
-### Flight discovery
+- A booking ID identifies the stored PNR. A scheduled flight ID identifies the airline service. Each ticket includes its passenger's details. Each coupon includes its flight selection and sequence within the ticket.
+- Commands carry `requestId` for message correlation. Booking and refund idempotency keys identify business operations across retries.
+- Page through collections using `offset` and `limit`. Replies echo both. Advance by the number of items received. An empty page ends the traversal.
 
-| Command | Actor | Purpose |
-|---|---|---|
-| `LIST_AIRPORTS` | Any connected user, including guests | List airports for origin and destination selection. |
-| `SEARCH_FLIGHTS` | Any connected user, including guests | Find flights using multiple filter objects in one request. |
-| `GET_FLIGHT` | Any connected user, including guests | Read full records for a list of flight IDs, including ordered legs and classes. |
-
-### Booking, tickets, and account
-
-| Command | Actor | Purpose |
-|---|---|---|
-| `BOOK_FLIGHT` | Customer | Purchase a booking of type ONEWAY or RETURN and issue one ticket per passenger per booked flight. |
-| `GET_BOOKING` | Customer | Read an owned booking and its tickets. |
-| `LIST_BOOKINGS` | Customer | List previews of owned bookings. |
-| `LIST_TICKETS` | Customer | List owned tickets, including historical statuses. |
-| `CANCEL_TICKET` | Customer | Cancel one eligible open ticket and apply the refund policy. |
-| `GET_BALANCE` | Customer | Read the available balance. |
-| `GET_TRANSACTION_HISTORY` | Customer | List charges and refunds. |
-| `NOTIFICATION_SUB` | Customer | Stream stored and live flight changes on one request. |
-
-### Flight administration and boarding
-
-| Command | Actor | Purpose |
-|---|---|---|
-| `CREATE_FLIGHT` | Admin | Create a scheduled flight with ordered legs, class prices, and available seats. |
-| `UPDATE_FLIGHT` | Admin | Update a flight's schedule, status, or class inventory. |
-| `CANCEL_FLIGHT` | Admin | Cancel a flight and refund its affected open tickets. |
-| `BOARD_TICKET` | Boarding staff | Validate a passenger's ticket for the scheduled flight and record boarding. |
-
-## Session and notification commands
+## Session and notifications
 
 ### CONNECT
 
-Send CONNECT as the first request on each socket. The response is a connection-control frame and omits `seq`. An orderly close logs the user out.
+**Access** · Any client
 
-**New session request**
+First request on a socket. Create a guest session or resume the existing session. The control response precedes replay and has no sequence.
+
+**Fresh request**
 
 ```json
 {
@@ -59,7 +34,7 @@ Send CONNECT as the first request on each socket. The response is a connection-c
 }
 ```
 
-**New session response**
+**Fresh response**
 
 ```json
 {
@@ -70,7 +45,7 @@ Send CONNECT as the first request on each socket. The response is a connection-c
 }
 ```
 
-**Resume request after a socket error**
+**Resume request**
 
 ```json
 {
@@ -92,11 +67,11 @@ Send CONNECT as the first request on each socket. The response is a connection-c
 }
 ```
 
-The server sends the resume response before replaying remaining frames.
-
 ### REGISTER
 
-Creates an account and authenticates the guest session created by CONNECT.
+**Access** · Guest
+
+Create an account and authenticate the current session.
 
 **Request**
 
@@ -128,7 +103,9 @@ Creates an account and authenticates the guest session created by CONNECT.
 
 ### LOGIN
 
-Authenticates the guest session. The session ID stays the same.
+**Access** · Guest
+
+Authenticate the current session.
 
 **Request**
 
@@ -159,6 +136,10 @@ Authenticates the guest session. The session ID stays the same.
 
 ### KEEPALIVE
 
+**Access** · Connected client
+
+Renew the idle timeout and acknowledge processed frames. The server sends no response.
+
 **Request**
 
 ```json
@@ -170,13 +151,11 @@ Authenticates the guest session. The session ID stays the same.
 }
 ```
 
-**Response**
-
-KEEPALIVE sends no response frame. A valid request renews the session idle timeout and acknowledges frames through `lastProcessedSeq`.
-
 ### NOTIFICATION_SUB
 
-One authenticated request opens one stream. The server registers the listener, sends the user's complete stored flight-change history, and then sends live flight changes. Each subscribed session receives its own copy. Resume retains the existing subscription.
+**Access** · Customer
+
+Register with the shared event queue, send all stored flight-change events, then deliver live changes on the same request. Each subscribed session receives its own copy. Resume keeps the existing subscription.
 
 **Request**
 
@@ -189,7 +168,7 @@ One authenticated request opens one stream. The server registers the listener, s
 }
 ```
 
-**Response acknowledgment**
+**Acknowledgment**
 
 ```json
 {
@@ -200,7 +179,7 @@ One authenticated request opens one stream. The server registers the listener, s
 }
 ```
 
-**Response event**
+**Event**
 
 ```json
 {
@@ -214,299 +193,24 @@ One authenticated request opens one stream. The server registers the listener, s
 }
 ```
 
-Stored and live event frames have this same shape. Each frame gets its own session sequence and echoes the original subscription request ID.
+## Flight catalog and search
 
-## Result shapes and pagination
+### LIST_AIRPORTS
 
-Command inputs and reply values are root JSON fields alongside the protocol envelope. The commands use the [domain entity fields](flight_req.md#entities). A single-flight reply puts the Flight fields at the root and uses `flightId` for the flight's ID, leaving `requestId` for request correlation. A ticket identifies its booked flight by `bookedFlightPosition` within its booking. Use `flightId` to identify a scheduled flight. Published `flightNumber` values may repeat.
+**Access** · Connected client
 
-LIST_AIRPORTS, SEARCH_FLIGHTS, GET_TRANSACTION_HISTORY, GET_BOOKING, LIST_BOOKINGS, and LIST_TICKETS accept optional `offset` and `limit`. Replies echo the applied values. Continue with the same filters, advancing `offset` by the number of items returned. An empty page ends the traversal. For list commands ordered by time, ties are broken by the entity's unique identifier. See [pagination](protocol.md#pagination) for defaults and the frame-size constraint.
-
-## LIST_AIRPORTS
-
-Returns `{airports: Airport[], offset, limit}`, ordered by IATA code. Clients filter the results for origin and destination selection.
+List airports ordered by IATA code.
 
 **Request**
 
 ```json
 {
   "type": "LIST_AIRPORTS",
-  "requestId": "c-4",
-  "sessionId": "s-77e0",
-  "lastProcessedSeq": 3,
-  "offset": 0, "limit": 1
-}
-```
-
-**Response**
-
-```json
-{
-  "requestId": "c-4",
-  "sessionId": "s-77e0",
-  "seq": 4,
-  "code": 200,
-  "airports": [
-    {
-      "iataCode": "HAN",
-      "name": "Noi Bai International Airport",
-      "city": "Hanoi",
-      "country": "Vietnam"
-    }
-  ],
-  "offset": 0, "limit": 1
-}
-```
-
-**Next page request**
-
-The first page returned one airport at offset 0. Request offset 1 with the same limit.
-
-```json
-{
-  "type": "LIST_AIRPORTS",
-  "requestId": "c-5",
-  "sessionId": "s-77e0",
-  "lastProcessedSeq": 4,
-  "offset": 1, "limit": 1
-}
-```
-
-**Next page response**
-
-```json
-{
-  "requestId": "c-5",
-  "sessionId": "s-77e0",
-  "seq": 5,
-  "code": 200,
-  "airports": [
-    {
-      "iataCode": "NRT",
-      "name": "Narita International Airport",
-      "city": "Tokyo",
-      "country": "Japan"
-    }
-  ],
-  "offset": 1,
-  "limit": 1
-}
-```
-
-## SEARCH_FLIGHTS
-
-Returns `{flights: FlightPreview[], offset, limit}`, ordered by departure time with flight ID as an internal tie-breaker. Each preview contains exactly `destination`, `flightNumber`, `origin`, `departTime`, `arriveTime`, and `classes`. The request contains a nonempty `filters` array. Each filter object requires `origin` and `destination`. A flight must match all fields in at least one filter object. The server combines the matches, removes duplicates by scheduled flight ID, and sorts before applying the request's `offset` and `limit`. Results are SCHEDULED or BOARDING flights that can be sold.
-
-| Field in each filter object | Match |
-|---|---|
-| `origin`, `destination` | Required airport codes for the route. |
-| `departAfter`, `departBefore` | Lower and upper bounds for departure time. Supply either or both. |
-| `airline` | Airline designator in the published flight number, such as VN. |
-| `classType` | Flight has the selected class. |
-| `passengerCount` | The selected class has enough available seats. If no class filter is supplied, at least one class must have enough seats for the whole party. |
-
-Include one filter object for each route you want to search. Set OUTBOUND or RETURN on the flight picks when booking.
-
-**Request**
-
-```json
-{
-  "type": "SEARCH_FLIGHTS",
-  "requestId": "c-5",
-  "sessionId": "s-77e0",
-  "lastProcessedSeq": 4,
-  "filters": [
-    {
-      "origin": "HAN",
-      "destination": "NRT",
-      "airline": "VN",
-      "departAfter": "2026-12-20T00:00:00+07:00",
-      "departBefore": "2026-12-21T00:00:00+07:00",
-      "classType": "ECONOMY",
-      "passengerCount": 2
-    },
-    {
-      "origin": "NRT",
-      "destination": "HAN",
-      "airline": "VN",
-      "departAfter": "2026-12-28T00:00:00+09:00",
-      "departBefore": "2026-12-29T00:00:00+09:00",
-      "classType": "ECONOMY",
-      "passengerCount": 2
-    }
-  ],
-  "offset": 0,
-  "limit": 2
-}
-```
-
-**Response**
-
-```json
-{
-  "requestId": "c-5",
-  "sessionId": "s-77e0",
-  "seq": 5,
-  "code": 200,
-  "flights": [
-    {
-      "destination": "NRT",
-      "flightNumber": "VN310",
-      "origin": "HAN",
-      "departTime": "2026-12-20T21:30:00+07:00",
-      "arriveTime": "2026-12-21T06:10:00+09:00",
-      "classes": [
-        {
-          "type": "ECONOMY",
-          "seatCount": 150,
-          "price": 16400000
-        }
-      ]
-    },
-    {
-      "destination": "HAN",
-      "flightNumber": "VN311",
-      "origin": "NRT",
-      "departTime": "2026-12-28T10:15:00+09:00",
-      "arriveTime": "2026-12-28T14:10:00+07:00",
-      "classes": [
-        {
-          "type": "ECONOMY",
-          "seatCount": 140,
-          "price": 15600000
-        }
-      ]
-    }
-  ],
-  "offset": 0,
-  "limit": 2
-}
-```
-
-## GET_FLIGHT
-
-Accepts a nonempty `flightIds` array and returns `{flights: Flight[]}` in request order. Each record contains the full flight, including its ordered legs and classes. The flight record's `id` identifies the scheduled flight. The reply's root `requestId` echoes the request ID.
-
-If any requested flight ID is unknown, the command returns E_FLIGHT_NOT_FOUND. The complete reply must fit one protocol frame.
-
-**Request**
-
-```json
-{
-  "type": "GET_FLIGHT",
-  "requestId": "c-6",
-  "sessionId": "s-77e0",
-  "lastProcessedSeq": 5,
-  "flightIds": [
-    "FL-3d9a02c7",
-    "FL-68b27e10"
-  ]
-}
-```
-
-**Response**
-
-```json
-{
-  "requestId": "c-6",
-  "sessionId": "s-77e0",
-  "seq": 6,
-  "code": 200,
-  "flights": [
-    {
-      "id": "FL-3d9a02c7",
-      "flightNumber": "VN310",
-      "origin": "HAN",
-      "destination": "NRT",
-      "departTime": "2026-12-20T21:30:00+07:00",
-      "arriveTime": "2026-12-21T06:10:00+09:00",
-      "status": "SCHEDULED",
-      "legs": [
-        {
-          "position": 1,
-          "origin": "HAN",
-          "destination": "NRT",
-          "departTime": "2026-12-20T21:30:00+07:00",
-          "arriveTime": "2026-12-21T06:10:00+09:00"
-        }
-      ],
-      "classes": [
-        {
-          "type": "ECONOMY",
-          "seatCount": 150,
-          "price": 16400000
-        }
-      ]
-    },
-    {
-      "id": "FL-68b27e10",
-      "flightNumber": "VN311",
-      "origin": "NRT",
-      "destination": "HAN",
-      "departTime": "2026-12-28T10:15:00+09:00",
-      "arriveTime": "2026-12-28T14:10:00+07:00",
-      "status": "SCHEDULED",
-      "legs": [
-        {
-          "position": 1,
-          "origin": "NRT",
-          "destination": "HAN",
-          "departTime": "2026-12-28T10:15:00+09:00",
-          "arriveTime": "2026-12-28T14:10:00+07:00"
-        }
-      ],
-      "classes": [
-        {
-          "type": "ECONOMY",
-          "seatCount": 140,
-          "price": 15600000
-        }
-      ]
-    }
-  ]
-}
-```
-
-## GET_BALANCE
-
-Returns the customer's available balance in VND.
-
-**Request**
-
-```json
-{
-  "type": "GET_BALANCE",
-  "requestId": "c-3",
-  "sessionId": "s-77e0",
-  "lastProcessedSeq": 1
-}
-```
-
-**Response**
-
-```json
-{
-  "requestId": "c-3",
-  "sessionId": "s-77e0",
-  "seq": 2,
-  "code": 200,
-  "balance": 67200000
-}
-```
-
-## GET_TRANSACTION_HISTORY
-
-Returns the balance and ledger entries, newest first with transaction ID as the tie-breaker. The request supports pagination.
-
-**Request**
-
-```json
-{
-  "type": "GET_TRANSACTION_HISTORY",
   "requestId": "c-4",
   "sessionId": "s-77e0",
   "lastProcessedSeq": 2,
-  "offset": 0, "limit": 1
+  "offset": 0,
+  "limit": 2
 }
 ```
 
@@ -518,56 +222,117 @@ Returns the balance and ledger entries, newest first with transaction ID as the 
   "sessionId": "s-77e0",
   "seq": 3,
   "code": 200,
-  "balance": 67200000,
-  "transactions": [
+  "airports": [
     {
-      "transactionId": "TX-421bb2994f747ad2",
-      "kind": "BOOKING",
-      "amount": 32800000,
-      "status": "COMPLETED",
-      "bookingId": "ABC123",
-      "ticketNumber": null,
-      "createdAt": "2026-12-11T15:38:00+07:00"
+      "iataCode": "HAN",
+      "name": "Noi Bai International Airport",
+      "city": "Hanoi",
+      "country": "Vietnam"
+    },
+    {
+      "iataCode": "LAX",
+      "name": "Los Angeles International Airport",
+      "city": "Los Angeles",
+      "country": "United States"
     }
   ],
-  "offset": 0, "limit": 1
+  "offset": 0,
+  "limit": 2
 }
 ```
 
-## BOOK_FLIGHT
+### SEARCH_FLIGHTS
 
-Accepts `bookingType`, ordered flight picks, passengers, and a customer-scoped idempotency key. Each pick identifies a scheduled flight, direction, and class. ONEWAY picks are OUTBOUND. RETURN bookings have all OUTBOUND picks first, followed by RETURN picks. A direction can contain multiple connecting flights.
+**Access** · Connected client
 
-The server reserves one seat per passenger in the selected class of each booked flight. It freezes the prices, charges once, and issues one OPEN ticket for every passenger and booked-flight pair. A failed purchase leaves no charge, issued tickets, or unreleased seat reservations. A successful purchase reply includes the root-level fields `status` (CONFIRMED), `balance` (the balance after the charge), and `transaction` (the booking charge summary containing only its `amount` and `status`). Use LIST_BOOKINGS, GET_BOOKING, or LIST_TICKETS to retrieve purchase details. PENDING is an internal purchase state in this command contract. An identical retry returns the original purchase result or error once it is available. Reusing the key with different purchase details returns E_IDEMPOTENCY_CONFLICT. The retry's request ID can differ from the original.
+Search one direction using the required `filter.origin` and `filter.destination`. The optional `departDate` is a single YYYY-MM-DD date in the origin airport's local time. The optional `airline` matches the flight's published airline code.
+
+The return trip is a separate SEARCH_FLIGHTS request. Swap `origin` and `destination` and set `departDate` to the return departure date.
+
+The reply contains a flat `flights` array with one preview per matching scheduled flight. A match uses the scheduled flight's published origin and final destination. Each preview has its flight ID, airline, flight number, route, departure and arrival times, and classes. The class price covers airfare. Each class's `price` is the sum of the applicable fare amounts for that route. Results are ordered by departure time and flight ID. Pagination counts flights.
 
 **Request**
 
 ```json
 {
-  "type": "BOOK_FLIGHT",
-  "requestId": "c-7",
+  "type": "SEARCH_FLIGHTS",
+  "requestId": "c-5",
   "sessionId": "s-77e0",
-  "lastProcessedSeq": 6,
-  "idempotencyKey": "purchase-4cf21",
-  "bookingType": "ONEWAY",
+  "lastProcessedSeq": 3,
+  "filter": {
+    "origin": "HAN",
+    "destination": "LAX",
+    "departDate": "2026-12-20"
+  },
+  "offset": 0,
+  "limit": 2
+}
+```
+
+**Response**
+
+```json
+{
+  "requestId": "c-5",
+  "sessionId": "s-77e0",
+  "seq": 4,
+  "code": 200,
   "flights": [
     {
-      "flightId": "FL-3d9a02c7",
-      "direction": "OUTBOUND",
-      "classType": "ECONOMY"
+      "flightId": "FL-VN123-1220",
+      "flightNumber": "VN123",
+      "origin": "HAN",
+      "destination": "LAX",
+      "departTime": "2026-12-20T08:30:00+07:00",
+      "arriveTime": "2026-12-20T10:10:00-08:00",
+      "classes": [
+        {
+          "classType": "ECONOMY",
+          "seatCount": 110,
+          "price": 32800000
+        }
+      ],
+      "airline": "VN"
     }
   ],
-  "passengers": [
-    {
-      "fullName": "John Smith",
-      "birthDate": "1990-04-18",
-      "idNumber": "079200001234"
-    },
-    {
-      "fullName": "Jane Smith",
-      "birthDate": "1992-06-12",
-      "idNumber": "079200005678"
-    }
+  "offset": 0,
+  "limit": 2
+}
+```
+
+### GET_FLIGHT_STATS
+
+**Access** · Connected client
+
+Compute statistics across all scheduled flights matching the same `filter` used by [SEARCH_FLIGHTS](#search_flights). Choose one `sampling` mode: MIN, MAX, or AVERAGE. The optional `metrics` array selects the measures below. When omitted, calculate all three. This command has no pagination.
+
+| Metric | Value |
+|---|---|
+| FARE | Airfare in VND, compared separately for each class across flights that offer it. |
+| DURATION | Elapsed minutes from departure to arrival, including time at intermediate stops. |
+| STOPS | Number of intermediate stops. |
+
+Each result contains `metric` and its computed `value`. Fare results also identify the `classType`. Round average fares to the nearest VND and other averages to two decimal places. If there are no matching flights, return an empty `stats` array.
+
+**Request**
+
+```json
+{
+  "type": "GET_FLIGHT_STATS",
+  "requestId": "c-compare",
+  "sessionId": "s-77e0",
+  "lastProcessedSeq": 4,
+  "filter": {
+    "origin": "HAN",
+    "destination": "LAX",
+    "departDate": "2026-12-20",
+    "airline": "VN"
+  },
+  "sampling": "AVERAGE",
+  "metrics": [
+    "FARE",
+    "DURATION",
+    "STOPS"
   ]
 }
 ```
@@ -576,33 +341,226 @@ The server reserves one seat per passenger in the selected class of each booked 
 
 ```json
 {
+  "requestId": "c-compare",
+  "sessionId": "s-77e0",
+  "seq": 5,
+  "code": 200,
+  "sampling": "AVERAGE",
+  "stats": [
+    {
+      "metric": "FARE",
+      "classType": "ECONOMY",
+      "value": 31400000
+    },
+    {
+      "metric": "DURATION",
+      "value": 1010
+    },
+    {
+      "metric": "STOPS",
+      "value": 0.5
+    }
+  ]
+}
+```
+
+### GET_FLIGHT
+
+**Access** · Connected client
+
+Get full scheduled flights for a nonempty list of flight IDs. Each flight includes its ordered journey legs and the same `classes` fare summary as SEARCH_FLIGHTS. Each class's `price` is the sum of the applicable fare amounts for the flight's published route. Legs show the journey and carry no price or inventory fields. Flight details also list `baggageOptions` and `extraServiceOptions` with their prices. Each returned flight includes `airlineNote`, the note for its airline, or null if the airline has none. Only GET_FLIGHT returns this note. The response follows request order. An unknown ID returns E_FLIGHT_NOT_FOUND.
+
+**Request**
+
+```json
+{
+  "type": "GET_FLIGHT",
+  "requestId": "c-6",
+  "sessionId": "s-77e0",
+  "lastProcessedSeq": 4,
+  "flightIds": ["FL-VN123-1220"]
+}
+```
+
+**Response**
+
+```json
+{
+  "requestId": "c-6",
+  "sessionId": "s-77e0",
+  "seq": 5,
+  "code": 200,
+  "flights": [
+    {
+      "flightId": "FL-VN123-1220",
+      "flightNumber": "VN123",
+      "operatingDate": "2026-12-20",
+      "status": "SCHEDULED",
+      "origin": "HAN",
+      "destination": "LAX",
+      "departTime": "2026-12-20T08:30:00+07:00",
+      "arriveTime": "2026-12-20T10:10:00-08:00",
+      "legs": [
+        {
+          "position": 1,
+          "origin": "HAN",
+          "destination": "NRT",
+          "departTime": "2026-12-20T08:30:00+07:00",
+          "arriveTime": "2026-12-20T15:10:00+09:00"
+        },
+        {
+          "position": 2,
+          "origin": "NRT",
+          "destination": "LAX",
+          "departTime": "2026-12-20T17:30:00+09:00",
+          "arriveTime": "2026-12-20T10:10:00-08:00"
+        }
+      ],
+      "classes": [
+        {
+          "classType": "ECONOMY",
+          "seatCount": 110,
+          "price": 32800000
+        }
+      ],
+      "airline": "VN",
+      "baggageOptions": [
+        {
+          "weightKg": 20,
+          "price": 600000
+        }
+      ],
+      "extraServiceOptions": [
+        {
+          "code": "MEAL",
+          "name": "Prepaid meal",
+          "price": 400000
+        }
+      ],
+      "airlineNote": "Prepaid baggage allowances are listed in the baggage options."
+    }
+  ]
+}
+```
+
+## Reservations
+
+### RESERVE_PNR
+
+**Access** · Customer
+
+Send the complete PNR draft in `pnr`. It includes all passengers, contact details, and ordered flight selections. Put all selections in `flights`, in travel order. Each selection contains `flightId`, `startLeg`, `endLeg`, and `classType`. The leg numbers are inclusive, one-based `position` values from GET_FLIGHT. The passenger gets on at the origin of `startLeg` and gets off at the destination of `endLeg`. Both positions must exist on that flight, and `startLeg` must be no greater than `endLeg`. For example, on VN123 (HAN → NRT → LAX), `startLeg: 1` and `endLeg: 2` selects HAN → LAX. Clients may also send `airline` on each flight selection. The server checks it against the catalog. Each passenger may send `addOns`, with one entry per selected `flightId`, `startLeg`, and `endLeg`. A baggage selection specifies the prepaid weight allowance per bag and quantity. An extra service selection specifies its catalog code and quantity. The server prices the selected fares and add-ons for all passengers. In one transaction it reserves the seats, debits the balance, saves the PNR, and issues all tickets. A successful reply returns the booking ID, `status: CONFIRMED`, the balance after the charge, and the transaction amount and status. Use GET_PNR to retrieve the tickets.
+
+If any step fails, the transaction rolls back. A definitive booking failure returns a non-200 code, `status: FAILED`, and an `error`. No valid booking ID, charge, seat allocation, or ticket results from that attempt. Use the same customer-scoped idempotency key after a lost response to recover the original result.
+
+**Request**
+
+```json
+{
+  "type": "RESERVE_PNR",
   "requestId": "c-7",
   "sessionId": "s-77e0",
-  "seq": 7,
+  "lastProcessedSeq": 5,
+  "idempotencyKey": "reserve-157f",
+  "pnr": {
+    "passengers": [
+      {
+        "fullName": "Nguyen Van A",
+        "birthDate": "1990-04-18",
+        "idNumber": "P1234567",
+        "addOns": [
+          {
+            "flightId": "FL-VN123-1220",
+            "startLeg": 1,
+            "endLeg": 1,
+            "baggage": [
+              {
+                "weightKg": 20,
+                "quantity": 1
+              }
+            ],
+            "extraServices": [
+              {
+                "code": "MEAL",
+                "quantity": 1
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "contact": {
+      "email": "traveler@example.com",
+      "phone": "+84901234567"
+    },
+    "flights": [
+      {
+        "flightId": "FL-VN123-1220",
+        "startLeg": 1,
+        "endLeg": 1,
+        "classType": "ECONOMY",
+        "airline": "VN"
+      },
+      {
+        "flightId": "FL-JL456-1220",
+        "startLeg": 1,
+        "endLeg": 1,
+        "classType": "ECONOMY",
+        "airline": "JL"
+      }
+    ]
+  }
+}
+```
+
+**Response**
+
+```json
+{
+  "requestId": "c-7",
+  "sessionId": "s-77e0",
+  "seq": 6,
   "code": 200,
+  "bookingId": "ABC123",
   "status": "CONFIRMED",
-  "balance": 67200000,
+  "balance": 66200000,
   "transaction": {
-    "amount": 32800000,
+    "amount": 33800000,
     "status": "COMPLETED"
   }
 }
 ```
 
-## GET_BOOKING
+**Failure response**
 
-Returns the customer's own `{booking, tickets, offset, limit}`. The booking is returned in full, and its tickets may be paginated with `offset` and `limit`. Tickets are ordered by booked-flight position and ticket number. Unknown or unowned bookings return E_BOOKING_NOT_FOUND.
+```json
+{
+  "requestId": "c-7",
+  "sessionId": "s-77e0",
+  "seq": 6,
+  "code": 402,
+  "status": "FAILED",
+  "error": "E_INSUFFICIENT_BALANCE"
+}
+```
+
+### GET_PNR
+
+**Access** · Customer
+
+Get the authoritative stored PNR and its tickets. The offset and limit apply to the tickets only. Ticket pages are ordered by ticket number. The stored PNR includes the passengers' selected add-ons and their frozen unit prices.
 
 **Request**
 
 ```json
 {
-  "type": "GET_BOOKING",
+  "type": "GET_PNR",
   "requestId": "c-8",
   "sessionId": "s-77e0",
-  "lastProcessedSeq": 7,
+  "lastProcessedSeq": 6,
   "bookingId": "ABC123",
-  "offset": 0, "limit": 1
+  "offset": 0,
+  "limit": 1
 }
 ```
 
@@ -612,77 +570,131 @@ Returns the customer's own `{booking, tickets, offset, limit}`. The booking is r
 {
   "requestId": "c-8",
   "sessionId": "s-77e0",
-  "seq": 8,
+  "seq": 7,
   "code": 200,
-  "booking": {
+  "pnr": {
     "bookingId": "ABC123",
     "userId": "u-5684c31060f74af8",
-    "type": "ONEWAY",
-    "status": "CONFIRMED",
-    "flights": [
-      {
-        "position": 1,
-        "flightId": "FL-3d9a02c7",
-        "direction": "OUTBOUND",
-        "classType": "ECONOMY",
-        "unitPrice": 16400000,
-        "itinerary": {
-          "flightNumber": "VN310",
-          "origin": "HAN",
-          "destination": "NRT",
-          "departTime": "2026-12-20T21:30:00+07:00",
-          "arriveTime": "2026-12-21T06:10:00+09:00",
-          "legs": [
-            {
-              "position": 1,
-              "origin": "HAN",
-              "destination": "NRT",
-              "departTime": "2026-12-20T21:30:00+07:00",
-              "arriveTime": "2026-12-21T06:10:00+09:00"
-            }
-          ]
-        }
-      }
-    ],
     "passengers": [
       {
-        "ref": "P1",
-        "fullName": "John Smith",
+        "fullName": "Nguyen Van A",
         "birthDate": "1990-04-18",
-        "idNumber": "079200001234"
+        "idNumber": "P1234567",
+        "addOns": [
+          {
+            "flightId": "FL-VN123-1220",
+            "startLeg": 1,
+            "endLeg": 1,
+            "baggage": [
+              {
+                "weightKg": 20,
+                "quantity": 1,
+                "unitPrice": 600000
+              }
+            ],
+            "extraServices": [
+              {
+                "code": "MEAL",
+                "quantity": 1,
+                "unitPrice": 400000
+              }
+            ]
+          }
+        ]
       }
     ],
-    "originalTotal": 16400000,
+    "contact": {
+      "email": "traveler@example.com",
+      "phone": "+84901234567"
+    },
+    "flights": [
+      {
+        "flightId": "FL-VN123-1220",
+        "classType": "ECONOMY",
+        "flightNumber": "VN123",
+        "origin": "HAN",
+        "destination": "NRT",
+        "departTime": "2026-12-20T08:30:00+07:00",
+        "arriveTime": "2026-12-20T15:10:00+09:00",
+        "unitPrice": 16400000,
+        "status": "CONFIRMED",
+        "airline": "VN"
+      },
+      {
+        "flightId": "FL-JL456-1220",
+        "classType": "ECONOMY",
+        "flightNumber": "JL456",
+        "origin": "NRT",
+        "destination": "LAX",
+        "departTime": "2026-12-20T17:30:00+09:00",
+        "arriveTime": "2026-12-20T10:10:00-08:00",
+        "unitPrice": 16400000,
+        "status": "CONFIRMED",
+        "airline": "JL"
+      }
+    ],
+    "status": "CONFIRMED",
+    "total": 33800000,
     "createdAt": "2026-12-18T10:00:00+07:00"
   },
   "tickets": [
     {
-      "ticketNumber": "9992154378234",
+      "ticketNumber": "7381234567890",
       "bookingId": "ABC123",
-      "passengerRef": "P1",
-      "bookedFlightPosition": 1,
-      "issuedAt": "2026-12-18T10:00:00+07:00",
-      "status": "OPEN"
+      "issuedAt": "2026-12-18T10:02:00+07:00",
+      "passenger": {
+        "fullName": "Nguyen Van A",
+        "birthDate": "1990-04-18",
+        "idNumber": "P1234567"
+      },
+      "coupons": [
+        {
+          "sequence": 1,
+          "status": "OPEN",
+          "flight": {
+            "flightId": "FL-VN123-1220",
+            "origin": "HAN",
+            "destination": "NRT",
+            "classType": "ECONOMY",
+            "airline": "VN"
+          }
+        },
+        {
+          "sequence": 2,
+          "status": "OPEN",
+          "flight": {
+            "flightId": "FL-JL456-1220",
+            "origin": "NRT",
+            "destination": "LAX",
+            "classType": "ECONOMY",
+            "airline": "JL"
+          }
+        }
+      ]
     }
   ],
-  "offset": 0, "limit": 1
+  "offset": 0,
+  "limit": 1
 }
 ```
 
-## LIST_BOOKINGS
+### LIST_PNRS
 
-Returns `{bookings: BookingPreview[], offset, limit}`, ordered newest first with booking ID as an internal tie-breaker. Each preview contains exactly `bookingId`, `type`, `status`, `passengerCount`, `createdAt`, `origin`, and `destination`. The route runs from the first outbound flight's origin to the last outbound flight's destination, including for return bookings. An optional `status` filters results to CONFIRMED or CANCELLED bookings.
+**Access** · Customer
+
+List booking previews with an optional reservation status filter. The preview shows the first selected flight's origin and the last selected flight's destination. Its `type` is RETURN when the final destination matches the first origin, and ONEWAY otherwise. Results are newest first, with booking ID as the tie-breaker.
 
 **Request**
 
 ```json
 {
-  "type": "LIST_BOOKINGS",
+  "type": "LIST_PNRS",
   "requestId": "c-9",
   "sessionId": "s-77e0",
-  "lastProcessedSeq": 8,
+  "lastProcessedSeq": 7,
   "status": "CONFIRMED",
-  "offset": 0, "limit": 1
+  "offset": 0,
+  "limit": 1
 }
 ```
 
@@ -692,7 +704,7 @@ Returns `{bookings: BookingPreview[], offset, limit}`, ordered newest first with
 {
   "requestId": "c-9",
   "sessionId": "s-77e0",
-  "seq": 9,
+  "seq": 8,
   "code": 200,
   "bookings": [
     {
@@ -702,7 +714,7 @@ Returns `{bookings: BookingPreview[], offset, limit}`, ordered newest first with
       "passengerCount": 1,
       "createdAt": "2026-12-18T10:00:00+07:00",
       "origin": "HAN",
-      "destination": "NRT"
+      "destination": "LAX"
     }
   ],
   "offset": 0,
@@ -710,107 +722,24 @@ Returns `{bookings: BookingPreview[], offset, limit}`, ordered newest first with
 }
 ```
 
-## CANCEL_TICKET
+## Ticketing and balance
 
-Cancels a single eligible OPEN ticket owned by the customer. It applies the refund policy to the ticket's frozen booked-flight price and restores one seat if the flight remains in service. It retains the passenger, booked flight, and original total in the booking history. Other tickets are unaffected. The booking becomes CANCELLED when all its tickets are cancelled. A repeated or concurrent cancellation cannot refund or restore inventory twice.
+### LIST_TICKETS
 
-The reply contains `{ticket, booking, refundTransaction, balance}`. The refund transaction is null if there is no refund. A used or expired ticket is ineligible.
+**Access** · Customer
 
-**Request**
-
-```json
-{
-  "type": "CANCEL_TICKET",
-  "requestId": "c-10",
-  "sessionId": "s-77e0",
-  "lastProcessedSeq": 9,
-  "ticketNumber": "9992154378234"
-}
-```
-
-**Response**
-
-```json
-{
-  "requestId": "c-10",
-  "sessionId": "s-77e0",
-  "seq": 10,
-  "code": 200,
-  "ticket": {
-    "ticketNumber": "9992154378234",
-    "bookingId": "ABC123",
-    "passengerRef": "P1",
-    "bookedFlightPosition": 1,
-    "issuedAt": "2026-12-18T10:00:00+07:00",
-    "status": "CANCELLED"
-  },
-  "booking": {
-    "bookingId": "ABC123",
-    "userId": "u-5684c31060f74af8",
-    "type": "ONEWAY",
-    "status": "CANCELLED",
-    "flights": [
-      {
-        "position": 1,
-        "flightId": "FL-3d9a02c7",
-        "direction": "OUTBOUND",
-        "classType": "ECONOMY",
-        "unitPrice": 16400000,
-        "itinerary": {
-          "flightNumber": "VN310",
-          "origin": "HAN",
-          "destination": "NRT",
-          "departTime": "2026-12-20T21:30:00+07:00",
-          "arriveTime": "2026-12-21T06:10:00+09:00",
-          "legs": [
-            {
-              "position": 1,
-              "origin": "HAN",
-              "destination": "NRT",
-              "departTime": "2026-12-20T21:30:00+07:00",
-              "arriveTime": "2026-12-21T06:10:00+09:00"
-            }
-          ]
-        }
-      }
-    ],
-    "passengers": [
-      {
-        "ref": "P1",
-        "fullName": "John Smith",
-        "birthDate": "1990-04-18",
-        "idNumber": "079200001234"
-      }
-    ],
-    "originalTotal": 16400000,
-    "createdAt": "2026-12-18T10:00:00+07:00"
-  },
-  "refundTransaction": {
-    "transactionId": "TX-92f8b146",
-    "kind": "REFUND",
-    "amount": 16400000,
-    "status": "COMPLETED",
-    "bookingId": "ABC123",
-    "ticketNumber": "9992154378234",
-    "createdAt": "2026-12-18T10:10:00+07:00"
-  },
-  "balance": 100000000
-}
-```
-
-## LIST_TICKETS
-
-Returns `{tickets: Ticket[], offset, limit}` for the customer, ordered newest first with ticket number as the tie-breaker. Includes historical ticket statuses.
+List issued tickets with their coupons. This response identifies coupon flights by their published `flightNumber`. Order by newest issuance time and ticket number.
 
 **Request**
 
 ```json
 {
   "type": "LIST_TICKETS",
-  "requestId": "c-11",
+  "requestId": "c-12",
   "sessionId": "s-77e0",
   "lastProcessedSeq": 10,
-  "offset": 0, "limit": 1
+  "offset": 0,
+  "limit": 1
 }
 ```
 
@@ -818,39 +747,67 @@ Returns `{tickets: Ticket[], offset, limit}` for the customer, ordered newest fi
 
 ```json
 {
-  "requestId": "c-11",
+  "requestId": "c-12",
   "sessionId": "s-77e0",
   "seq": 11,
   "code": 200,
   "tickets": [
     {
-      "ticketNumber": "9992154378234",
+      "ticketNumber": "7381234567890",
       "bookingId": "ABC123",
-      "passengerRef": "P1",
-      "bookedFlightPosition": 1,
-      "issuedAt": "2026-12-18T10:00:00+07:00",
-      "status": "CANCELLED"
+      "issuedAt": "2026-12-18T10:02:00+07:00",
+      "passenger": {
+        "fullName": "Nguyen Van A",
+        "birthDate": "1990-04-18",
+        "idNumber": "P1234567"
+      },
+      "coupons": [
+        {
+          "sequence": 1,
+          "status": "OPEN",
+          "flight": {
+            "flightNumber": "VN123",
+            "origin": "HAN",
+            "destination": "NRT",
+            "classType": "ECONOMY",
+            "airline": "VN"
+          }
+        },
+        {
+          "sequence": 2,
+          "status": "OPEN",
+          "flight": {
+            "flightNumber": "JL456",
+            "origin": "NRT",
+            "destination": "LAX",
+            "classType": "ECONOMY",
+            "airline": "JL"
+          }
+        }
+      ]
     }
   ],
-  "offset": 0, "limit": 1
+  "offset": 0,
+  "limit": 1
 }
 ```
 
-## BOARD_TICKET
+### CANCEL_TICKET
 
-Validates an OPEN ticket against its booked flight and the passenger's presented identification while the flight accepts boarding. On success, marks the ticket USED and returns `{ticket}`. Use the scheduled `flightId` for this check. Boarding permissions follow the service's staff authorization rules.
+**Access** · Customer
+
+Cancel the ticket identified by `ticketNumber`. If the ticket is eligible for cancellation, the server cancels all remaining open travel together and calculates any refund under the applicable fare rules. Expired or already cancelled travel stays in the history. The reply returns `status: CANCELLED`, the resulting balance, and the refund transaction or null.
 
 **Request**
 
 ```json
 {
-  "type": "BOARD_TICKET",
-  "requestId": "b-2",
-  "sessionId": "s-staff",
-  "lastProcessedSeq": 1,
-  "ticketNumber": "9992154378234",
-  "flightId": "FL-3d9a02c7",
-  "idNumber": "079200001234"
+  "type": "CANCEL_TICKET",
+  "requestId": "c-13",
+  "sessionId": "s-77e0",
+  "lastProcessedSeq": 11,
+  "ticketNumber": "7381234567890",
+  "idempotencyKey": "refund-57c2"
 }
 ```
 
@@ -858,48 +815,162 @@ Validates an OPEN ticket against its booked flight and the passenger's presented
 
 ```json
 {
-  "requestId": "b-2",
-  "sessionId": "s-staff",
-  "seq": 2,
+  "requestId": "c-13",
+  "sessionId": "s-77e0",
+  "seq": 12,
   "code": 200,
-  "ticket": {
-    "ticketNumber": "9992154378234",
-    "bookingId": "ABC123",
-    "passengerRef": "P1",
-    "bookedFlightPosition": 1,
-    "issuedAt": "2026-12-18T10:00:00+07:00",
-    "status": "USED"
+  "ticketNumber": "7381234567890",
+  "status": "CANCELLED",
+  "balance": 100000000,
+  "transaction": {
+    "amount": 33800000,
+    "status": "COMPLETED"
   }
 }
 ```
 
-## CREATE_FLIGHT
+### GET_BALANCE
 
-Creates one SCHEDULED flight and returns its fields at the root, using `flightId` for the flight identifier. The server assigns its ID and derives the flight endpoints and times from its ordered legs. Each leg must connect to the next in chronological order. A service that requires reboarding uses separate flight records.
+**Access** · Customer
+
+Read the current balance in VND.
+
+**Request**
+
+```json
+{
+  "type": "GET_BALANCE",
+  "requestId": "c-14",
+  "sessionId": "s-77e0",
+  "lastProcessedSeq": 12
+}
+```
+
+**Response**
+
+```json
+{
+  "requestId": "c-14",
+  "sessionId": "s-77e0",
+  "seq": 13,
+  "code": 200,
+  "balance": 66200000
+}
+```
+
+### GET_TRANSACTION_HISTORY
+
+**Access** · Customer
+
+List charges and refunds by creation time, newest first, with transaction ID as the tie-breaker.
+
+**Request**
+
+```json
+{
+  "type": "GET_TRANSACTION_HISTORY",
+  "requestId": "c-15",
+  "sessionId": "s-77e0",
+  "lastProcessedSeq": 13,
+  "offset": 0,
+  "limit": 1
+}
+```
+
+**Response**
+
+```json
+{
+  "requestId": "c-15",
+  "sessionId": "s-77e0",
+  "seq": 14,
+  "code": 200,
+  "balance": 66200000,
+  "transactions": [
+    {
+      "transactionId": "TX-421bb2994f747ad2",
+      "kind": "BOOKING",
+      "amount": 33800000,
+      "status": "COMPLETED",
+      "bookingId": "ABC123",
+      "ticketNumber": null,
+      "createdAt": "2026-12-18T10:02:00+07:00"
+    }
+  ],
+  "offset": 0,
+  "limit": 1
+}
+```
+
+## Flight administration
+
+### CREATE_FLIGHT
+
+**Access** · Admin
+
+Create a scheduled flight with its published `airline` code, ordered journey legs, and saleable segment fares keyed by origin, destination, and class. Admins may also publish priced baggage allowances and extra service options. Each segment fare supplies its available seat count and total price. The server assigns the flight ID and initializes the flight status to SCHEDULED.
 
 **Request**
 
 ```json
 {
   "type": "CREATE_FLIGHT",
-  "requestId": "a-2",
+  "requestId": "c-18",
   "sessionId": "s-admin",
-  "lastProcessedSeq": 1,
-  "flightNumber": "VN310",
+  "lastProcessedSeq": 16,
+  "flightNumber": "VN123",
+  "operatingDate": "2026-12-20",
   "legs": [
     {
       "position": 1,
       "origin": "HAN",
       "destination": "NRT",
-      "departTime": "2026-12-20T21:30:00+07:00",
-      "arriveTime": "2026-12-21T06:10:00+09:00"
+      "departTime": "2026-12-20T08:30:00+07:00",
+      "arriveTime": "2026-12-20T15:10:00+09:00"
+    },
+    {
+      "position": 2,
+      "origin": "NRT",
+      "destination": "LAX",
+      "departTime": "2026-12-20T17:30:00+09:00",
+      "arriveTime": "2026-12-20T10:10:00-08:00"
     }
   ],
-  "classes": [
+  "segmentFares": [
     {
-      "type": "ECONOMY",
-      "seatCount": 150,
+      "origin": "HAN",
+      "destination": "NRT",
+      "classType": "ECONOMY",
+      "seatCount": 120,
       "price": 16400000
+    },
+    {
+      "origin": "NRT",
+      "destination": "LAX",
+      "classType": "ECONOMY",
+      "seatCount": 110,
+      "price": 16400000
+    },
+    {
+      "origin": "HAN",
+      "destination": "LAX",
+      "classType": "ECONOMY",
+      "seatCount": 110,
+      "price": 32800000
+    }
+  ],
+  "airline": "VN",
+  "baggageOptions": [
+    {
+      "weightKg": 20,
+      "price": 600000
+    }
+  ],
+  "extraServiceOptions": [
+    {
+      "code": "MEAL",
+      "name": "Prepaid meal",
+      "price": 400000
     }
   ]
 }
@@ -909,66 +980,76 @@ Creates one SCHEDULED flight and returns its fields at the root, using `flightId
 
 ```json
 {
-  "requestId": "a-2",
+  "requestId": "c-18",
   "sessionId": "s-admin",
-  "seq": 2,
+  "seq": 17,
   "code": 200,
-  "flightId": "FL-3d9a02c7",
-  "flightNumber": "VN310",
-  "origin": "HAN",
-  "destination": "NRT",
-  "departTime": "2026-12-20T21:30:00+07:00",
-  "arriveTime": "2026-12-21T06:10:00+09:00",
-  "status": "SCHEDULED",
-  "legs": [
-    {
-      "position": 1,
-      "origin": "HAN",
-      "destination": "NRT",
-      "departTime": "2026-12-20T21:30:00+07:00",
-      "arriveTime": "2026-12-21T06:10:00+09:00"
-    }
-  ],
-  "classes": [
-    {
-      "type": "ECONOMY",
-      "seatCount": 150,
-      "price": 16400000
-    }
-  ]
+  "flight": {
+    "flightId": "FL-VN123-1220",
+    "flightNumber": "VN123",
+    "operatingDate": "2026-12-20",
+    "status": "SCHEDULED",
+    "origin": "HAN",
+    "destination": "LAX",
+    "departTime": "2026-12-20T08:30:00+07:00",
+    "arriveTime": "2026-12-20T10:10:00-08:00",
+    "legs": [
+      {
+        "position": 1,
+        "origin": "HAN",
+        "destination": "NRT",
+        "departTime": "2026-12-20T08:30:00+07:00",
+        "arriveTime": "2026-12-20T15:10:00+09:00"
+      },
+      {
+        "position": 2,
+        "origin": "NRT",
+        "destination": "LAX",
+        "departTime": "2026-12-20T17:30:00+09:00",
+        "arriveTime": "2026-12-20T10:10:00-08:00"
+      }
+    ],
+    "classes": [
+      {
+        "classType": "ECONOMY",
+        "seatCount": 110,
+        "price": 32800000
+      }
+    ],
+    "airline": "VN",
+    "baggageOptions": [
+      {
+        "weightKg": 20,
+        "price": 600000
+      }
+    ],
+    "extraServiceOptions": [
+      {
+        "code": "MEAL",
+        "name": "Prepaid meal",
+        "price": 400000
+      }
+    ]
+  }
 }
 ```
 
-## UPDATE_FLIGHT
+### UPDATE_FLIGHT
 
-Applies a partial update and returns the updated flight fields at the root, using `flightId` for the flight identifier. Supply the complete ordered leg list when changing the schedule. Class updates apply to the supplied class types. A class update may change its price, its remaining available seats (seatCount), or both. Existing booking snapshots and frozen prices are retained. Use CANCEL_FLIGHT for cancellations. Changes that require a flight-change notification produce persisted events for affected users.
+**Access** · Admin
+
+Apply changes to a scheduled flight. Send its ordered `legs` when replacing the displayed journey, or `segmentFares` when updating fare and availability entries. Send `baggageOptions` or `extraServiceOptions` to update the offered add-ons. Schedule changes preserve booked snapshots and produce flight-change records for affected users.
 
 **Request**
 
 ```json
 {
   "type": "UPDATE_FLIGHT",
-  "requestId": "a-3",
+  "requestId": "c-19",
   "sessionId": "s-admin",
-  "lastProcessedSeq": 2,
-  "flightId": "FL-3d9a02c7",
-  "status": "BOARDING",
-  "classes": [
-    {
-      "type": "ECONOMY",
-      "seatCount": 120,
-      "price": 17900000
-    }
-  ],
-  "legs": [
-    {
-      "position": 1,
-      "origin": "HAN",
-      "destination": "NRT",
-      "departTime": "2026-12-20T22:30:00+07:00",
-      "arriveTime": "2026-12-21T07:10:00+09:00"
-    }
-  ]
+  "lastProcessedSeq": 17,
+  "flightId": "FL-VN123-1220",
+  "status": "DEPARTED"
 }
 ```
 
@@ -976,52 +1057,76 @@ Applies a partial update and returns the updated flight fields at the root, usin
 
 ```json
 {
-  "requestId": "a-3",
+  "requestId": "c-19",
   "sessionId": "s-admin",
-  "seq": 3,
+  "seq": 18,
   "code": 200,
-  "flightId": "FL-3d9a02c7",
-  "flightNumber": "VN310",
-  "origin": "HAN",
-  "destination": "NRT",
-  "departTime": "2026-12-20T22:30:00+07:00",
-  "arriveTime": "2026-12-21T07:10:00+09:00",
-  "status": "BOARDING",
-  "legs": [
-    {
-      "position": 1,
-      "origin": "HAN",
-      "destination": "NRT",
-      "departTime": "2026-12-20T22:30:00+07:00",
-      "arriveTime": "2026-12-21T07:10:00+09:00"
-    }
-  ],
-  "classes": [
-    {
-      "type": "ECONOMY",
-      "seatCount": 120,
-      "price": 17900000
-    }
-  ]
+  "flight": {
+    "flightId": "FL-VN123-1220",
+    "flightNumber": "VN123",
+    "operatingDate": "2026-12-20",
+    "status": "DEPARTED",
+    "origin": "HAN",
+    "destination": "LAX",
+    "departTime": "2026-12-20T08:30:00+07:00",
+    "arriveTime": "2026-12-20T10:10:00-08:00",
+    "legs": [
+      {
+        "position": 1,
+        "origin": "HAN",
+        "destination": "NRT",
+        "departTime": "2026-12-20T08:30:00+07:00",
+        "arriveTime": "2026-12-20T15:10:00+09:00"
+      },
+      {
+        "position": 2,
+        "origin": "NRT",
+        "destination": "LAX",
+        "departTime": "2026-12-20T17:30:00+09:00",
+        "arriveTime": "2026-12-20T10:10:00-08:00"
+      }
+    ],
+    "classes": [
+      {
+        "classType": "ECONOMY",
+        "seatCount": 110,
+        "price": 32800000
+      }
+    ],
+    "airline": "VN",
+    "baggageOptions": [
+      {
+        "weightKg": 20,
+        "price": 600000
+      }
+    ],
+    "extraServiceOptions": [
+      {
+        "code": "MEAL",
+        "name": "Prepaid meal",
+        "price": 400000
+      }
+    ]
+  }
 }
 ```
 
-## CANCEL_FLIGHT
+### CANCEL_FLIGHT
 
-Marks the flight CANCELLED, cancels its affected OPEN tickets, and refunds their frozen prices. Other flight records and tickets retain their state. A booking becomes CANCELLED when all its tickets are cancelled. Seats on the cancelled flight are unavailable. Flight-change notifications are persisted for affected users.
+**Access** · Admin
 
-Returns `{flightId, affectedBookings, fullyCancelledBookings, refundedTotal}`.
+Cancel the scheduled flight. The service resolves its reservations and coupons and persists the flight change.
 
 **Request**
 
 ```json
 {
   "type": "CANCEL_FLIGHT",
-  "requestId": "a-4",
+  "requestId": "c-20",
   "sessionId": "s-admin",
-  "lastProcessedSeq": 3,
-  "flightId": "FL-3d9a02c7",
-  "reason": "crew unavailable"
+  "lastProcessedSeq": 18,
+  "flightId": "FL-VN123-1220",
+  "reason": "Aircraft unavailable"
 }
 ```
 
@@ -1029,20 +1134,31 @@ Returns `{flightId, affectedBookings, fullyCancelledBookings, refundedTotal}`.
 
 ```json
 {
-  "requestId": "a-4",
+  "requestId": "c-20",
   "sessionId": "s-admin",
-  "seq": 4,
+  "seq": 19,
   "code": 200,
-  "flightId": "FL-3d9a02c7",
-  "affectedBookings": 1,
-  "fullyCancelledBookings": 1,
-  "refundedTotal": 16400000
+  "flightId": "FL-VN123-1220",
+  "status": "CANCELLED",
+  "affectedBookings": 1
 }
 ```
 
 ## Domain errors
 
-See [protocol errors](protocol.md#errors) for common errors and the response envelope. Domain failures use the same root-level `error` field.
+Errors use the root-level `error` field defined in [protocol.md](protocol.md#errors).
+
+| Code | Error | Meaning |
+|---|---|---|
+| 400 | `E_INVALID_PNR` | The PNR draft or its passenger or flight selections are invalid. |
+| 400 | `E_INVALID_ITINERARY` | The selected leg range, flight endpoints, connections, or timing are invalid. |
+| 402 | `E_INSUFFICIENT_BALANCE` | The balance cannot cover ticketing. |
+| 404 | `E_FLIGHT_NOT_FOUND` | The scheduled flight is unknown. |
+| 404 | `E_PNR_NOT_FOUND` | The reservation is unknown or inaccessible. |
+| 404 | `E_TICKET_NOT_FOUND` | The ticket is unknown or inaccessible. |
+| 409 | `E_IDEMPOTENCY_CONFLICT` | The key was already used with different inputs. |
+| 409 | `E_SOLD_OUT` | At least one covered leg lacks seats in the selected class. |
+| 409 | `E_NOT_CANCELLABLE` | The ticket is ineligible for cancellation. |
 
 **Error response**
 
@@ -1050,21 +1166,9 @@ See [protocol errors](protocol.md#errors) for common errors and the response env
 {
   "requestId": "c-7",
   "sessionId": "s-77e0",
-  "seq": 7,
+  "seq": 6,
   "code": 409,
+  "status": "FAILED",
   "error": "E_SOLD_OUT"
 }
 ```
-
-| Code | Error | Meaning |
-|---|---|---|
-| 400 | `E_INVALID_ITINERARY` | The flight picks or their directions violate the booking itinerary rules. |
-| 402 | `E_INSUFFICIENT_BALANCE` | The balance cannot cover the purchase. |
-| 404 | `E_FLIGHT_NOT_FOUND` | The scheduled flight ID is unknown. |
-| 404 | `E_BOOKING_NOT_FOUND` | The booking is unknown or unavailable to the customer. |
-| 404 | `E_TICKET_NOT_FOUND` | The ticket is unknown or unavailable to the caller. |
-| 409 | `E_IDEMPOTENCY_CONFLICT` | This customer already used the key with different purchase details. |
-| 409 | `E_SOLD_OUT` | A selected class has too few seats. |
-| 409 | `E_FLIGHT_NOT_BOOKABLE` | The flight is unavailable for sale. |
-| 409 | `E_TICKET_NOT_CANCELLABLE` | The ticket cannot be cancelled. |
-| 409 | `E_TICKET_NOT_BOARDABLE` | The ticket, passenger, or flight fails boarding validation. |

@@ -176,7 +176,7 @@ Role: customer.
 ```
 
 ```json
-{"requestId":"c-3","sessionId":"s-77e0","seq":2,"code":200,"balance":67200000}
+{"requestId":"c-3","sessionId":"s-77e0","seq":2,"code":200,"balance":66200000}
 ```
 
 ## Pagination
@@ -185,7 +185,7 @@ Collection commands accept an optional zero-based `offset` and a positive `limit
 
 ### GET_TRANSACTION_HISTORY
 
-Role: customer. Transaction amounts reflect the amounts recorded by the ledger.
+Role: customer. Transaction amounts reflect booking charges and refunds recorded in the ledger.
 
 ```json
 {
@@ -203,12 +203,12 @@ Role: customer. Transaction amounts reflect the amounts recorded by the ledger.
   "sessionId": "s-77e0",
   "seq": 3,
   "code": 200,
-  "balance": 67200000,
+  "balance": 66200000,
   "transactions": [
     {
       "transactionId": "TX-421bb2994f747ad2",
       "kind": "BOOKING",
-      "amount": 32800000,
+      "amount": 33800000,
       "status": "COMPLETED",
       "bookingId": "ABC123",
       "ticketNumber": null,
