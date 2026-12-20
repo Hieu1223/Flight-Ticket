@@ -47,7 +47,7 @@ FlightClass {
 }
 
 Booking {
-    locator: BookingLocator
+    bookingId: BookingId
     userId: UserId
     type: BookingType
     status: BookingStatus
@@ -84,7 +84,7 @@ Passenger {
 
 Ticket {
     ticketNumber: TicketNumber
-    locator: BookingLocator
+    bookingId: BookingId
     passengerRef: PassengerRef
     bookedFlightPosition: PositiveInt
     issuedAt: Timestamp
@@ -98,7 +98,7 @@ Ticket {
 |---|---|
 | AirportCode | String containing a three-letter uppercase IATA airport code. |
 | FlightId, UserId | Opaque string identifiers. Each FlightId uniquely identifies a scheduled flight record. Published flight numbers may repeat across records. |
-| BookingLocator | Six-character uppercase alphanumeric string. |
+| BookingId | Six-character uppercase alphanumeric string. |
 | PassengerRef | String identifier unique within its booking. |
 | TicketNumber | String of exactly 13 digits. |
 | Timestamp | ISO 8601 timestamp with a UTC offset. |
@@ -117,7 +117,7 @@ All listed fields are required. The `[]` suffix denotes a list of the given type
 
 A flight's origin and departure time come from its first leg. Its destination and arrival time come from its last leg. The booked-flight itinerary captures those values and the ordered legs at purchase. The selected class and frozen per-passenger price are stored on the booked flight. Booked-flight positions are immutable after purchase and are retained when tickets are cancelled.
 
-A ticket's locator identifies its booking. Its passenger reference and booked-flight position identify records within that booking. The combination of those three fields is unique across tickets.
+A ticket's `bookingId` identifies its booking. Its passenger reference and booked-flight position identify records within that booking. The combination of those three fields is unique across tickets.
 
 ## Itinerary rules
 

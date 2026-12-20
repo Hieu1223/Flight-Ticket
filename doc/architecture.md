@@ -46,7 +46,7 @@ Flight change --> Database event store (events keyed by userId)
                               v
                          SSE listener --> Session replay queue
 
-On NOTIFICATION_SUB: SSE listener reads backlog from the database.
+On NOTIFICATION_SUB: register with the shared queue, read DB backlog, then send live events.
 ```
 
 The OS buffers TCP bytes for each connection. The mux dispatches directly to the shared worker pool when a worker is available. The session writer reads frames from the replay queue and is the sole writer to the current socket.
@@ -63,9 +63,9 @@ The OS buffers TCP bytes for each connection. The mux dispatches directly to the
 
 - The OS TCP receive buffer holds incoming bytes. The session reader assembles one bounded frame at a time and creates a Reader containing only the parsed command.
 - The mux dispatches directly to an available worker in a fixed, configurable pool shared by sessions. It applies the acknowledgment before admission. If all workers are busy, the server returns a bounded busy reply with the request ID and the client can retry after a delay. A busy reply means the command handler never started. The reader remains available for KEEPALIVE and other acknowledgments.
-- A handler requires a live session. Its Reader is disposed of when the handler finishes. The session builds the response envelope after the handler returns, using the request ID captured at dispatch. The session writer sends it independently of the command workers.
-- The client uses the echoed request ID to match a reply to its command. Concurrent handlers can complete in a different order. Clients await a reply before issuing commands that depend on its result.
-- Commands that can return large collections use pagination. A request can supply a page cursor and a page size within a server-defined limit. The handler uses a stable sort order and returns a continuation cursor when more results remain. Each complete serialized reply, including its envelope and cursor, must fit the maximum frame size used to reserve replay capacity. If an individual result cannot fit in a frame, return a bounded error. SSE backlog delivery continues to stream all stored events.
+- A handler requires a live session. Its Reader is disposed of when the handler finishes. The session builds the response envelope after the handler returns, using the `requestId` captured at dispatch. The session writer sends it independently of the command workers.
+- The client uses the echoed `requestId` to match a reply to its command. Concurrent handlers can complete in a different order. Clients await a reply before issuing commands that depend on its result.
+- Commands that can return large collections use pagination. A request can supply a zero-based offset and a limit within the server's configured bounds. The handler uses stable ordering and echoes the applied offset and limit in the reply. Each complete serialized reply must fit the maximum frame size used to reserve replay capacity. If an individual result cannot fit in a frame, return a bounded error. SSE backlog delivery continues to stream all stored events.
 - Each session has a configured limit on outstanding commands. A client holds a slot from sending a command until it processes the reply. CONNECT and KEEPALIVE use no command slots. The limit bounds replay capacity for command replies, including busy replies.
 
 ## Outgoing sequence and replay
@@ -79,8 +79,8 @@ The OS buffers TCP bytes for each connection. The mux dispatches directly to the
 ## Notifications
 
 - Notifications cover flight changes only. Every notification event is written to the database with the affected recipient userId. The database is the source of truth for live delivery and backlog. The dispatcher routes only committed events. When the flight update and its notification records use the same database, the server writes them in one transaction. A rollback leaves neither change visible, and the dispatcher can route the events only after the transaction commits.
-- The server uses one shared event queue and dispatcher for live routing. For an authenticated NOTIFICATION_SUB, the SSE task registers through listen(userId) using the session's authenticated userId. The dispatcher routes each event to every active matching listener that can accept it. Each session assigns its own sequence number and retains its copy in its own replay queue. A listener that cannot accept the event catches up from the database independently, without delaying delivery to other sessions.
-- On each new NOTIFICATION_SUB, the SSE task streams all flight-change events stored for that user in database event order before switching to live delivery. The replay capacity limit controls how many frames can be queued at once. The task waits for space and continues reading until it has streamed the full backlog. When delivery pauses for replay capacity, it checks the database backlog again before resuming live delivery. The dispatcher coordinates each switch so an event committed during the transition remains eligible for delivery.
+- One authenticated NOTIFICATION_SUB opens one stream. The SSE task first registers with the shared event queue through listen(userId), using the session's authenticated userId. It then reads and streams all stored flight-change events for that user in database order. When the backlog is complete, the same task sends live events it receives from the shared queue's dispatcher.
+- The dispatcher routes live events to all active matching subscriptions. Each session sequences its own frames in its existing replay queue. If a session reaches its replay capacity, it waits for room and can catch up from the database independently of other sessions.
 - The subscription acknowledgment and event frames carry the subscription request ID. Each frame receives a session sequence number when it enters the session replay queue. Enqueuing a frame leaves the database event intact. Database retention is specified separately.
 - The subscription task uses an interruptible blocking wait for live events and submits output to the session writer. It occupies no command worker and holds no session lock while waiting.
 - During an SSE subscription, the client periodically sends KEEPALIVE carrying lastProcessedSeq, including while no commands are running. The session reader applies the acknowledgment immediately. Each valid KEEPALIVE renews the 15-minute session idle timeout. KEEPALIVE uses no command worker and produces no queued reply.
