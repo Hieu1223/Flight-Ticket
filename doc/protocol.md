@@ -1,6 +1,36 @@
 # Flight Ticket Protocol
 
-The client and server exchange UTF-8 JSON objects over TCP. Each frame ends with a single LF byte. The maximum frame size is 16,384 bytes including LF. The reader assembles complete frames across socket reads. See [architecture.md](architecture.md) for server behavior and [flight_req.md](flight_req.md) for business rules. [commands.md](commands.md) describes domain commands. This document defines their common wire envelope.
+This document specifies the planned wire format shared by all Flight Ticket commands. See [commands.md](commands.md) for command-specific fields, [architecture.md](architecture.md) for server behavior, and [flight_req.md](flight_req.md) for business rules.
+
+## General protocol shape
+
+### Framing
+
+The client and server exchange UTF-8 JSON objects on a bidirectional TCP connection. Each frame consists of one serialized JSON object followed by one LF byte (`0x0A`). The 16,384-byte limit includes the LF, leaving up to 16,383 bytes for the JSON object. Measure the encoded bytes because a UTF-8 character can occupy multiple bytes.
+
+A socket read can contain part of a frame, a whole frame, or several frames. Buffer incoming bytes until LF, then decode and parse the preceding bytes as one JSON object. Use escaped newlines such as `\n` inside JSON strings and keep the serialized object on a single line. If the connection fails before the LF arrives, discard the incomplete frame.
+
+### Message flow
+
+Every server frame carries a required `handler`. The value is `RESPONSE` for a reply, including CONNECT replies and errors, or `NOTIFICATION` for a server-pushed event.
+
+| Frame | Direction | How to interpret it |
+|---|---|---|
+| CONNECT request | Client to server | Opens or resumes a session. It is the first frame on each new socket. |
+| CONNECT reply | Server to client | Reports the handshake outcome in `code`. A successful reply includes the session ID and command limit. It has no `seq`. |
+| Session command | Client to server | Names the command in `handler`, uses the session bound to the socket, carries the processed sequence, and adds any command inputs at the root. |
+| Session reply | Server to client | Completes a command. It has a `code` and a `seq`. |
+| Server notification | Server to client | Carries an `event` name and its own `seq`. It omits `requestId` and can arrive between command replies. |
+| KEEPALIVE | Client to server | Renews the session and acknowledges processed frames. A valid KEEPALIVE produces no reply. |
+
+After CONNECT succeeds, the client can send multiple independent commands up to the advertised limit. The server emits command replies in request order, including error and busy replies. The client matches each sequenced frame with `handler: RESPONSE` to its oldest pending command. Frames with `handler: NOTIFICATION` can arrive between replies and do not advance the pending command queue. A CONNECT reply is matched to the handshake on its socket. KEEPALIVE has no entry in the pending command queue.
+
+### Identifiers and acknowledgment
+
+- `sessionId` identifies the logical session across socket replacements. Successful resume keeps the same session ID and sequence space.
+- `requestId` identifies a client request. All server frames omit this field.
+- `seq` identifies a server frame within a session. It starts at 1 and increases in the order the session writer queues frames for delivery.
+- `lastProcessedSeq` acknowledges every server frame through that sequence. Start at 0 and advance it only through the highest consecutive sequence the client has processed. Include that value in the next request. On resume, the server sends the unacknowledged frames after the successful CONNECT reply.
 
 ## Point-to-Point Protocol diagram
 
@@ -9,127 +39,114 @@ CLIENT                                                                SERVER
   |                                                                        |
   |  CONNECT requestId=c1, lastProcessedSeq=0                              |
   |----------------------------------------------------------------------->|
-  |                 CONNECT reply requestId=c1, sessionId=S (no seq)       |
+  |                 CONNECT reply, sessionId=S (no seq)       |
   |<-----------------------------------------------------------------------|
   |                                                                        |
-  |  LOGIN requestId=c2, sessionId=S, lastProcessedSeq=0                   |
+  |  LOGIN requestId=c2, lastProcessedSeq=0                   |
   |----------------------------------------------------------------------->|
-  |                                      LOGIN reply requestId=c2, seq=1   |
+  |                                      LOGIN reply, seq=1   |
   |<-----------------------------------------------------------------------|
   |                                                                        |
-  |  NOTIFICATION_SUB requestId=c3, sessionId=S, lastProcessedSeq=1        |
-  |----------------------------------------------------------------------->|
-  |                                Subscription ACK requestId=c3, seq=2    |
+  |                            Stored flight change event, seq=2           |
   |<-----------------------------------------------------------------------|
-  |                               Stored flight change requestId=c3, seq=3 |
-  |<-----------------------------------------------------------------------|
-  |                                 Live flight change requestId=c3, seq=4 |
+  |                              Live flight change event, seq=3           |
   |<-----------------------------------------------------------------------|
   |                                                                        |
-  |  KEEPALIVE requestId=c4, sessionId=S, lastProcessedSeq=4               |
+  |  KEEPALIVE requestId=c3, lastProcessedSeq=3               |
   |----------------------------------------------------------------------->|
   |                                         No reply to KEEPALIVE          |
   |                                                                        |
-  |                                 Live flight change requestId=c3, seq=5 |
-  X<--- TCP connection fails before client processes frame 5 ------        |
+  |                              Live flight change event, seq=4           |
+  X<--- TCP connection fails before client processes frame 4 --------------|
   |                                                                        |
-  |  CONNECT requestId=c5, sessionId=S, lastProcessedSeq=4 (new socket)    |
+  |  CONNECT requestId=c4, sessionId=S, lastProcessedSeq=3 (new socket)    |
   |----------------------------------------------------------------------->|
-  |                 CONNECT reply requestId=c5, sessionId=S (no seq)       |
+  |                 CONNECT reply, sessionId=S (no seq)       |
   |<-----------------------------------------------------------------------|
-  |                             Replay live change requestId=c3, seq=5     |
+  |                       Replay flight change event, seq=4                 |
   |<-----------------------------------------------------------------------|
 ```
 
-The subscription keeps request ID c3 across the reconnect. Each outgoing session frame has its own sequence number. After the client processes a frame, it includes the latest consecutive sequence in its next request or KEEPALIVE.
+The server sends flight-change notifications without a request ID, including during replay. Each outgoing session frame has its own sequence number. After the client processes a frame, it includes the latest consecutive sequence in its next request or KEEPALIVE.
 
 ## Request and reply envelope
 
-| Field | Request | Reply or event |
+| Field | Request | Reply or notification |
 |---|---|---|
-| `type` | Required command name. | Omitted. |
-| `requestId` | Required client-generated request ID. | Echoes the initiating request ID. SSE events echo the subscription request ID. |
-| `sessionId` | Required after CONNECT. Omit it on a fresh CONNECT and send the existing ID on resume. | Identifies the session. A rejected CONNECT may return null. |
+| `handler` | Required command name. | Required. `RESPONSE` for replies and errors, `NOTIFICATION` for server notifications. |
+| `requestId` | Required client-generated request ID. | Omitted. |
+| `sessionId` | Required on resume CONNECT. Omitted on fresh CONNECT and on subsequent requests. | Identifies the session. A rejected CONNECT may return null. |
 | `lastProcessedSeq` | Required nonnegative integer. Use 0 for a fresh CONNECT. | Omitted. |
 | `seq` | Omitted. | Positive integer assigned by the session writer. Omitted on connection-control replies. |
 | `code` | Omitted. | Integer status code. 200 means success. |
-| `event` | Omitted. | Present only on SSE event frames and names the event kind. |
+| `event` | Omitted. | Present only on server notifications and names the notification kind. |
 
 Command inputs, reply values, event details, and error details are fields at the root of the same JSON object. Commands with no inputs and replies with no additional values carry only their envelope fields. The names in the table are reserved at the root. Arrays and records may still be values of named fields.
 
-The client uses `requestId` to correlate replies, including when concurrent commands finish out of order. It keeps request IDs distinct while requests are outstanding and keeps the subscription request ID reserved for the life of that subscription. The sequence number orders outbound session frames across commands and SSE. Clients await a reply before sending a command that depends on its outcome.
+The sequence number orders outbound session frames across commands and notifications. Clients await a reply before sending a command that depends on its outcome.
 
 ## CONNECT
 
-The first request on every TCP socket must be CONNECT. A fresh CONNECT creates a guest session. The reply is a connection-control frame and has no `seq`.
+The first request on every TCP socket must be CONNECT. A fresh CONNECT creates a guest session and binds it to the socket. Subsequent requests use that binding. The reply is a connection-control frame and has no `seq`.
 
 ```json
-{"type":"CONNECT","requestId":"c-1","lastProcessedSeq":0}
+{"handler":"CONNECT","requestId":"c-1","lastProcessedSeq":0}
 ```
 
 ```json
-{"requestId":"c-1","sessionId":"s-77e0","code":200,"maxOutstandingCommands":16}
+{"handler":"RESPONSE","sessionId":"s-77e0","code":200,"maxOutstandingCommands":16}
 ```
 
 The server advertises the configured outstanding-command limit. A command holds a slot until the client processes its reply, including a busy reply. CONNECT and KEEPALIVE use no command slots.
 
-To resume after a socket error, send CONNECT with the existing session ID and the highest consecutive sequence already processed. The request ID in this example identifies the CONNECT attempt.
+To resume after a socket error, send CONNECT with the existing session ID and the highest consecutive sequence already processed.
 
 ```json
-{"type":"CONNECT","requestId":"c-8","sessionId":"s-77e0","lastProcessedSeq":12}
+{"handler":"CONNECT","requestId":"c-8","sessionId":"s-77e0","lastProcessedSeq":12}
 ```
 
 ```json
-{"requestId":"c-8","sessionId":"s-77e0","code":200,"maxOutstandingCommands":16}
+{"handler":"RESPONSE","sessionId":"s-77e0","code":200,"maxOutstandingCommands":16}
 ```
 
-The server sends the CONNECT reply before replay. It rejects unknown or expired sessions and invalid resume sequences without replacing the current socket. A client that loses its session ID or processed sequence starts a fresh session.
+On successful resume, the server binds the session to the new socket and invalidates the previous socket's binding. The server sends the CONNECT reply before replay. It rejects unknown or expired sessions and invalid resume sequences without replacing the current socket. A client that loses its session ID or processed sequence starts a fresh session.
 
 ## Session activity and replay
 
-- The session writer assigns `seq` from 1 in queue order. Command replies, busy replies, subscription acknowledgments, and SSE events use the same sequence.
+- The session writer assigns `seq` from 1 in queue order. Command replies, busy replies, and server notifications use the same sequence.
 - Every request piggybacks `lastProcessedSeq`, the highest **consecutive** server sequence the client has processed. The server discards retained frames through that number. Ordinary requests carrying a stale acknowledgment cannot move the acknowledged position backward.
 - A resume value below the last acknowledged sequence or above the highest sequence the server has attempted to send is invalid. Messages with higher sequences are replayed in order before new ones.
 - Delivery is at least once while the session is resumable. The client discards an incomplete frame when the socket fails and suppresses duplicates by sequence within that session. Replaying a response never reruns its command handler.
 - An orderly close of the current socket logs the user out and discards session replay frames. A transport error preserves the session until its 15-minute idle timeout. An old socket's close or error cannot revoke the replacement connection.
-- If a session is lost, a fresh session starts a new sequence. A purchase retry uses the same purchase idempotency key. Its request ID identifies the new request attempt.
+- If a session is lost, a fresh session starts a new sequence. A purchase retry uses the same purchase idempotency key.
 
 ## KEEPALIVE
 
-During an SSE subscription, the client periodically sends KEEPALIVE with its current `lastProcessedSeq`, including during periods without other commands. A valid KEEPALIVE renews the 15-minute idle timeout. The server applies the acknowledgment in the session layer and sends no reply.
+During periods without commands, the client periodically sends KEEPALIVE with its current `lastProcessedSeq` to keep receiving notifications. A valid KEEPALIVE renews the 15-minute idle timeout. The server applies the acknowledgment in the session layer and sends no reply.
 
 ```json
-{"type":"KEEPALIVE","requestId":"c-9","sessionId":"s-77e0","lastProcessedSeq":14}
+{"handler":"KEEPALIVE","requestId":"c-9","lastProcessedSeq":14}
 ```
 
-## NOTIFICATION_SUB
+## Server notifications
 
-An authenticated client opens an SSE-style stream over the same TCP connection. The server derives the recipient userId from the session. One request starts both history and live delivery.
+The server starts notification delivery automatically after a successful LOGIN or REGISTER. It derives the recipient from the authenticated session and queues the authentication reply before sending notifications. The server sends stored flight changes for the user in database order, then sends live changes as they occur. Each event is persisted before dispatch. Each authenticated session for the same user receives its own copy with a sequence number from that session.
 
-```json
-{"type":"NOTIFICATION_SUB","requestId":"c-5","sessionId":"s-77e0","lastProcessedSeq":9}
-```
-
-The acknowledgment uses the normal reply envelope.
-
-```json
-{"requestId":"c-5","sessionId":"s-77e0","seq":10,"code":200}
-```
-
-The server first registers the subscription with the shared event queue, then streams all stored flight-change events for the user in database order. After the backlog, it sends live flight changes on the same stream and request ID. Every event is persisted before dispatch. Each active subscription for the same user receives its own copy and uses its own session sequence. Flight-change events identify the flight and its status. Delays use `DELAYED`. An event can include a new departure time or a cancellation reason.
+A notification uses the same TCP framing and server sequence as command replies. It includes `handler` with the value `NOTIFICATION`, along with `sessionId`, `seq`, `code`, and `event`, plus the event-specific fields. It omits `requestId`. A flight change identifies the flight and its status. A delay uses `DELAYED` and can include a new departure time. A cancellation can include a reason.
 
 ```json
 {
-  "requestId": "c-5",
+  "handler": "NOTIFICATION",
   "sessionId": "s-77e0",
   "seq": 11,
   "code": 200,
   "event": "FLIGHT_CHANGED",
-  "flightId":"FL-3d9a02c7","status":"CANCELLED"
+  "flightId": "FL-3d9a02c7",
+  "status": "CANCELLED"
 }
 ```
 
-On successful session resume, the existing stream keeps its request ID. The client does not retry NOTIFICATION_SUB. A new session starts its own subscription and receives the full stored history.
+The client processes notifications in sequence and acknowledges them through `lastProcessedSeq` along with command replies. On successful resume, the server replays unacknowledged notifications before delivering new frames. A new session receives the stored history after authentication.
 
 ## REGISTER and LOGIN
 
@@ -137,9 +154,8 @@ REGISTER creates an account from a guest session. LOGIN authenticates a guest se
 
 ```json
 {
-  "type": "REGISTER",
+  "handler": "REGISTER",
   "requestId": "c-2",
-  "sessionId": "s-77e0",
   "lastProcessedSeq": 0,
   "username":"wire_traveler","password":"secretpw","email":"traveler@example.com"
 }
@@ -147,9 +163,8 @@ REGISTER creates an account from a guest session. LOGIN authenticates a guest se
 
 ```json
 {
-  "type": "LOGIN",
+  "handler": "LOGIN",
   "requestId": "c-2",
-  "sessionId": "s-77e0",
   "lastProcessedSeq": 0,
   "username":"wire_traveler","password":"secretpw"
 }
@@ -159,7 +174,7 @@ A successful reply to either request includes the account details.
 
 ```json
 {
-  "requestId": "c-2",
+  "handler": "RESPONSE",
   "sessionId": "s-77e0",
   "seq": 1,
   "code": 200,
@@ -172,16 +187,16 @@ A successful reply to either request includes the account details.
 Role: customer.
 
 ```json
-{"type":"GET_BALANCE","requestId":"c-3","sessionId":"s-77e0","lastProcessedSeq":1}
+{"handler":"GET_BALANCE","requestId":"c-3","lastProcessedSeq":1}
 ```
 
 ```json
-{"requestId":"c-3","sessionId":"s-77e0","seq":2,"code":200,"balance":66200000}
+{"handler":"RESPONSE","sessionId":"s-77e0","seq":2,"code":200,"balance":66200000}
 ```
 
 ## Pagination
 
-Collection commands accept an optional zero-based `offset` and a positive `limit` within the server's configured bounds. The defaults are offset 0 and the server's default page limit. Replies echo the applied `offset` and `limit`. Continue with the same filters and set the next offset to the current offset plus the number of items returned. An empty page ends the traversal. A page can contain fewer items than the limit when required by the frame size. Results use a stable sort order. Notification history streams on one subscription and uses no client pagination.
+Collection commands accept an optional zero-based `offset` and a positive `limit` within the server's configured bounds. The defaults are offset 0 and the server's default page limit. Replies echo the applied `offset` and `limit`. Continue with the same filters and set the next offset to the current offset plus the number of items returned. An empty page ends the traversal. A page can contain fewer items than the limit when required by the frame size. Results use a stable sort order. The server pushes notification history without client pagination.
 
 ### GET_TRANSACTION_HISTORY
 
@@ -189,9 +204,8 @@ Role: customer. Transaction amounts reflect booking charges and refunds recorded
 
 ```json
 {
-  "type": "GET_TRANSACTION_HISTORY",
+  "handler": "GET_TRANSACTION_HISTORY",
   "requestId": "c-4",
-  "sessionId": "s-77e0",
   "lastProcessedSeq": 2,
   "offset": 0, "limit": 1
 }
@@ -199,7 +213,7 @@ Role: customer. Transaction amounts reflect booking charges and refunds recorded
 
 ```json
 {
-  "requestId": "c-4",
+  "handler": "RESPONSE",
   "sessionId": "s-77e0",
   "seq": 3,
   "code": 200,
@@ -221,11 +235,11 @@ Role: customer. Transaction amounts reflect booking charges and refunds recorded
 
 ## Errors
 
-Correlated errors use the usual reply envelope. `error` identifies the failure. Errors produced within a session are sequenced. CONNECT errors are connection-control replies. A malformed frame without a usable request ID is logged without a reply.
+Errors for commands use the usual reply envelope and occupy the corresponding position in reply order. `error` identifies the failure. Errors produced within a session are sequenced. CONNECT errors are connection-control replies. A malformed frame without a usable request ID is logged. The server closes the connection if it cannot preserve reply order.
 
 ```json
 {
-  "requestId": "c-4",
+  "handler": "RESPONSE",
   "sessionId": "s-77e0",
   "seq": 3,
   "code": 503,
@@ -239,7 +253,7 @@ Correlated errors use the usual reply envelope. `error` identifies the failure. 
 | 400 | `E_UNKNOWN_TYPE` | The command type is unknown. |
 | 400 | `E_INVALID_RESUME` | The supplied resume sequence is outside the accepted range. |
 | 401 | `E_NOT_AUTHENTICATED` | This command requires an authenticated session. |
-| 401 | `E_SESSION_INVALID` | The session ID is missing, unknown, expired, or revoked. |
+| 401 | `E_SESSION_INVALID` | The resume session ID is invalid, or the socket has no active session binding. |
 | 401 | `E_BAD_CREDENTIALS` | Authentication failed. |
 | 403 | `E_ALREADY_LOGGED_IN` | A guest-only command was sent on an authenticated session. |
 | 403 | `E_FORBIDDEN` | The current role cannot use the command. |
