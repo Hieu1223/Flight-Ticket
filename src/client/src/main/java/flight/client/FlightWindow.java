@@ -1,0 +1,216 @@
+package flight.client;
+
+import com.google.gson.JsonObject;
+import javax.swing.*;
+import javax.swing.border.EmptyBorder;
+import java.awt.*;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+import static flight.client.Jsons.*;
+
+final class FlightWindow {
+    private final Connection connection;
+    private final ExecutorService tasks = Executors.newSingleThreadExecutor(task -> Connection.daemon(task, "flight-commands"));
+    final JFrame frame = new JFrame("Flight Ticket");
+    final JTabbedPane tabs = new JTabbedPane();
+    private final JLabel account = new JLabel();
+    private final JButton signIn = Ui.button("Sign in", () -> authenticate(false));
+    private final JButton register = Ui.button("Register", () -> authenticate(true));
+    private final JButton signOut = Ui.button("Sign out", this::signOut);
+    private final JLabel status = new JLabel(" ");
+    private final FlightSearch search;
+    private final AccountViews views;
+    private final FlightAdministration admin;
+    private String username = "";
+    private boolean busy;
+
+    FlightWindow(Connection connection) {
+        this.connection = connection;
+        search = new FlightSearch(this);
+        views = new AccountViews(this);
+        admin = new FlightAdministration(this);
+        connection.onEvent(event -> SwingUtilities.invokeLater(() -> views.addNotification(event)));
+        connection.onSessionLost(() -> SwingUtilities.invokeLater(() -> {
+            setUser("");
+            status.setText("Session expired");
+        }));
+        tabs.addTab("Flights", search.page);
+        tabs.addTab("Bookings", views.bookings);
+        tabs.addTab("Tickets", views.tickets);
+        tabs.addTab("Wallet", views.wallet);
+        tabs.addTab("Notifications", views.notifications);
+        tabs.addChangeListener(event -> {
+            if (signedIn()) views.refreshSelected(tabs.getSelectedComponent());
+        });
+        setUser("");
+    }
+
+    void open() {
+        var header = new JPanel(new BorderLayout());
+        header.setBackground(Color.WHITE);
+        header.setBorder(new EmptyBorder(11, 20, 11, 20));
+        header.add(Ui.title("Flight Ticket"), BorderLayout.WEST);
+        header.add(Ui.row(account, signIn, register, signOut), BorderLayout.EAST);
+
+        var content = new JPanel(new BorderLayout(0, 8));
+        content.setBackground(Ui.PAPER);
+        content.add(header, BorderLayout.NORTH);
+        content.add(tabs, BorderLayout.CENTER);
+        status.setBorder(new EmptyBorder(0, 20, 7, 20));
+        status.setForeground(Ui.INK);
+        content.add(status, BorderLayout.SOUTH);
+        frame.setContentPane(content);
+        frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        frame.setSize(1160, 730);
+        frame.setMinimumSize(new Dimension(880, 580));
+        frame.setLocationRelativeTo(null);
+        frame.addWindowListener(new WindowAdapter() {
+            @Override public void windowClosed(WindowEvent event) {
+                tasks.shutdownNow();
+                Connection.daemon(connection::close, "flight-close").start();
+            }
+        });
+        frame.setVisible(true);
+        submit(() -> { connection.open(); return null; }, ignored -> {});
+    }
+
+    boolean signedIn() { return !username.isEmpty(); }
+
+    JsonObject call(String type) throws Exception { return call(type, obj()); }
+
+    JsonObject call(String type, JsonObject fields) throws Exception {
+        return connection.call(type, fields);
+    }
+
+    <T> void submit(Callable<T> task, Consumer<T> completed) {
+        submit(task, completed, this::report);
+    }
+
+    <T> void submit(Callable<T> task, Consumer<T> completed, Consumer<Throwable> failed) {
+        if (busy) return;
+        setBusy(true);
+        var worker = new SwingWorker<T, Void>() {
+            @Override protected T doInBackground() throws Exception { return task.call(); }
+            @Override protected void done() {
+                setBusy(false);
+                if (!frame.isDisplayable()) return;
+                try {
+                    completed.accept(get());
+                } catch (ExecutionException error) {
+                    failed.accept(error.getCause());
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                } catch (RuntimeException error) {
+                    failed.accept(error);
+                }
+            }
+        };
+        tasks.execute(worker);
+    }
+
+    void report(Throwable error) {
+        String text;
+        if (error instanceof Connection.ProtocolError problem) {
+            if (problem.code.equals("E_SESSION_INVALID")) setUser("");
+            var messages = Map.ofEntries(
+                Map.entry("E_BAD_CREDENTIALS", "Invalid credentials"),
+                Map.entry("E_USERNAME_TAKEN", "Username already registered"),
+                Map.entry("E_NOT_AUTHENTICATED", "Sign in required"),
+                Map.entry("E_SESSION_INVALID", "Session expired"),
+                Map.entry("E_VALIDATION", "Invalid field"),
+                Map.entry("E_INVALID_ITINERARY", "Invalid itinerary"),
+                Map.entry("E_INVALID_BOOKING", "Invalid booking"),
+                Map.entry("E_INSUFFICIENT_BALANCE", "Insufficient wallet balance"),
+                Map.entry("E_SOLD_OUT", "Insufficient seat availability"),
+                Map.entry("E_BUSY", "Server busy"),
+                Map.entry("E_NOT_CANCELLABLE", "Ticket cannot be cancelled"),
+                Map.entry("E_NOT_CHANGEABLE", "Ticket cannot be changed"),
+                Map.entry("E_FLIGHT_NOT_FOUND", "Flight not found"),
+                Map.entry("E_TICKET_NOT_FOUND", "Ticket not found"),
+                Map.entry("E_BOOKING_NOT_FOUND", "Booking not found"),
+                Map.entry("E_FORBIDDEN", "Access denied"));
+            text = messages.getOrDefault(problem.code, "Request failed");
+            if (!problem.field.isEmpty()) text += " · " + problem.field;
+        } else if (error instanceof java.net.ConnectException || error instanceof java.net.SocketTimeoutException) {
+            text = "Connection unavailable";
+        } else if (error instanceof IOException || error instanceof IllegalArgumentException) {
+            text = error.getMessage();
+        } else text = "Request failed";
+        status.setText(text == null || text.isBlank() ? "Request failed" : text);
+    }
+
+    void changeTicket(JsonObject ticket) {
+        search.exchange(ticket);
+        tabs.setSelectedComponent(search.page);
+    }
+
+    void showTickets() {
+        if (tabs.getSelectedComponent() == views.tickets) views.refreshSelected(views.tickets);
+        else tabs.setSelectedComponent(views.tickets);
+    }
+
+    void status(String value) { status.setText(value); }
+
+    String statusText() { return status.getText(); }
+
+    private void setBusy(boolean working) {
+        busy = working;
+        frame.setCursor(Cursor.getPredefinedCursor(working ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
+        status.setText(working ? "Working…" : " ");
+    }
+
+    private void setUser(String name) {
+        boolean changed = !name.equals(username);
+        username = name;
+        account.setText(name);
+        signIn.setVisible(!signedIn());
+        register.setVisible(!signedIn());
+        signOut.setVisible(signedIn());
+        for (int index = 1; index <= 4; ++index) tabs.setEnabledAt(index, signedIn());
+        if ("admin".equals(name) && tabs.indexOfComponent(admin.page) < 0) tabs.addTab("Administration", admin.page);
+        if (!"admin".equals(name)) tabs.remove(admin.page);
+        if (!signedIn()) {
+            tabs.setSelectedIndex(0);
+            views.clear();
+            if (changed) search.clearTrip();
+        }
+    }
+
+    private void signOut() {
+        submit(() -> { connection.reset(); return null; }, ignored -> setUser(""));
+    }
+
+    private void authenticate(boolean create) {
+        if (busy) return;
+        var name = Ui.text("", 24);
+        var password = new JPasswordField(24);
+        var email = Ui.text("", 24);
+        String action = create ? "Register" : "Sign in";
+        var form = create ? Ui.form("Username", name, "Email", email, "Password", password)
+            : Ui.form("Username", name, "Password", password);
+        if (!Ui.confirm(frame, action, form, action)) return;
+        char[] secret = password.getPassword();
+        var fields = obj("username", name.getText().strip(), "password", new String(secret));
+        Arrays.fill(secret, '\0');
+        if (create) fields.addProperty("email", email.getText().strip());
+        submit(() -> {
+            var reply = call(create ? "REGISTER" : "LOGIN", fields);
+            try {
+                call("NOTIFICATION_SUB");
+            } catch (Exception error) {
+                connection.reset();
+                throw error;
+            }
+            return reply;
+        }, reply -> setUser(str(reply, "username")));
+    }
+}

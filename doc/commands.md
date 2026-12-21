@@ -6,13 +6,13 @@
 
 - **Session and notifications** [CONNECT](#connect), [REGISTER](#register), [LOGIN](#login), [KEEPALIVE](#keepalive), [NOTIFICATION_SUB](#notification_sub)
 - **Flight catalog and search** [LIST_AIRPORTS](#list_airports), [SEARCH_FLIGHTS](#search_flights), [GET_FLIGHT_STATS](#get_flight_stats), [GET_FLIGHT](#get_flight)
-- **Reservations** [RESERVE_PNR](#reserve_pnr), [GET_PNR](#get_pnr), [LIST_PNRS](#list_pnrs)
-- **Ticketing and balance** [LIST_TICKETS](#list_tickets), [CANCEL_TICKET](#cancel_ticket), [GET_BALANCE](#get_balance), [GET_TRANSACTION_HISTORY](#get_transaction_history)
+- **Bookings** [RESERVE_BOOKING](#reserve_booking), [GET_BOOKING](#get_booking), [LIST_BOOKINGS](#list_bookings)
+- **Ticketing and balance** [LIST_TICKETS](#list_tickets), [CANCEL_TICKET](#cancel_ticket), [CHANGE_TICKET](#change_ticket), [GET_BALANCE](#get_balance), [GET_TRANSACTION_HISTORY](#get_transaction_history)
 - **Flight administration** [CREATE_FLIGHT](#create_flight), [UPDATE_FLIGHT](#update_flight), [CANCEL_FLIGHT](#cancel_flight)
 
 ## Shared conventions
 
-- A booking ID identifies the stored PNR. A scheduled flight ID identifies the airline service. Each ticket includes its passenger's details. Each coupon includes its flight selection and sequence within the ticket.
+- A booking ID identifies a reservation. A scheduled flight ID identifies the airline service. Each ticket includes its passenger's details. Each coupon includes its flight selection and sequence within the ticket.
 - Commands carry `requestId` for message correlation. Booking and refund idempotency keys identify business operations across retries.
 - Page through collections using `offset` and `limit`. Replies echo both. Advance by the number of items received. An empty page ends the traversal.
 
@@ -155,7 +155,7 @@ Renew the idle timeout and acknowledge processed frames. The server sends no res
 
 **Access** · Customer
 
-Register with the shared event queue, send all stored flight-change events, then deliver live changes on the same request. Each subscribed session receives its own copy. Resume keeps the existing subscription.
+Register with the shared event queue, send all stored flight-change events, then deliver live changes on the same request. Each subscribed session receives its own copy. Resume keeps the existing subscription. Each event identifies the affected flight and its status. Delays use `DELAYED`. A schedule change can include `departTime`, and a cancellation can include `reason`.
 
 **Request**
 
@@ -443,13 +443,13 @@ Get full scheduled flights for a nonempty list of flight IDs. Each flight includ
 }
 ```
 
-## Reservations
+## Bookings
 
-### RESERVE_PNR
+### RESERVE_BOOKING
 
 **Access** · Customer
 
-Send the complete PNR draft in `pnr`. It includes all passengers, contact details, and ordered flight selections. Put all selections in `flights`, in travel order. Each selection contains `flightId`, `startLeg`, `endLeg`, and `classType`. The leg numbers are inclusive, one-based `position` values from GET_FLIGHT. The passenger gets on at the origin of `startLeg` and gets off at the destination of `endLeg`. Both positions must exist on that flight, and `startLeg` must be no greater than `endLeg`. For example, on VN123 (HAN → NRT → LAX), `startLeg: 1` and `endLeg: 2` selects HAN → LAX. Clients may also send `airline` on each flight selection. The server checks it against the catalog. Each passenger may send `addOns`, with one entry per selected `flightId`, `startLeg`, and `endLeg`. A baggage selection specifies the prepaid weight allowance per bag and quantity. An extra service selection specifies its catalog code and quantity. The server prices the selected fares and add-ons for all passengers. In one transaction it reserves the seats, debits the balance, saves the PNR, and issues all tickets. A successful reply returns the booking ID, `status: CONFIRMED`, the balance after the charge, and the transaction amount and status. Use GET_PNR to retrieve the tickets.
+Send the complete booking draft in `booking`. It includes all passengers, contact details, and ordered flight selections. Put all selections in `flights`, in travel order. Each selection contains `flightId`, `startLeg`, `endLeg`, and `classType`. The leg numbers are inclusive, one-based `position` values from GET_FLIGHT. The passenger gets on at the origin of `startLeg` and gets off at the destination of `endLeg`. Both positions must exist on that flight, and `startLeg` must be no greater than `endLeg`. For example, on VN123 (HAN → NRT → LAX), `startLeg: 1` and `endLeg: 2` selects HAN → LAX. Clients may also send `airline` on each flight selection. The server checks it against the catalog. Each passenger may send `addOns`, with one entry per selected `flightId`, `startLeg`, and `endLeg`. A baggage selection specifies the prepaid weight allowance per bag and quantity. An extra service selection specifies its catalog code and quantity. The server prices the selected fares and add-ons for all passengers. In one transaction it reserves the seats, debits the balance, saves the booking, and issues all tickets. A successful reply returns the booking ID, `status: CONFIRMED`, the balance after the charge, and the transaction amount and status. Use GET_BOOKING to retrieve the tickets.
 
 If any step fails, the transaction rolls back. A definitive booking failure returns a non-200 code, `status: FAILED`, and an `error`. No valid booking ID, charge, seat allocation, or ticket results from that attempt. Use the same customer-scoped idempotency key after a lost response to recover the original result.
 
@@ -457,12 +457,12 @@ If any step fails, the transaction rolls back. A definitive booking failure retu
 
 ```json
 {
-  "type": "RESERVE_PNR",
+  "type": "RESERVE_BOOKING",
   "requestId": "c-7",
   "sessionId": "s-77e0",
   "lastProcessedSeq": 5,
   "idempotencyKey": "reserve-157f",
-  "pnr": {
+  "booking": {
     "passengers": [
       {
         "fullName": "Nguyen Van A",
@@ -544,17 +544,17 @@ If any step fails, the transaction rolls back. A definitive booking failure retu
 }
 ```
 
-### GET_PNR
+### GET_BOOKING
 
 **Access** · Customer
 
-Get the authoritative stored PNR and its tickets. The offset and limit apply to the tickets only. Ticket pages are ordered by ticket number. The stored PNR includes the passengers' selected add-ons and their frozen unit prices.
+Get the authoritative stored booking and its tickets. The offset and limit apply to the tickets only. Ticket pages are ordered by ticket number. The stored booking includes the passengers' selected add-ons and their frozen unit prices.
 
 **Request**
 
 ```json
 {
-  "type": "GET_PNR",
+  "type": "GET_BOOKING",
   "requestId": "c-8",
   "sessionId": "s-77e0",
   "lastProcessedSeq": 6,
@@ -572,7 +572,7 @@ Get the authoritative stored PNR and its tickets. The offset and limit apply to 
   "sessionId": "s-77e0",
   "seq": 7,
   "code": 200,
-  "pnr": {
+  "booking": {
     "bookingId": "ABC123",
     "userId": "u-5684c31060f74af8",
     "passengers": [
@@ -678,7 +678,7 @@ Get the authoritative stored PNR and its tickets. The offset and limit apply to 
 }
 ```
 
-### LIST_PNRS
+### LIST_BOOKINGS
 
 **Access** · Customer
 
@@ -688,7 +688,7 @@ List booking previews with an optional reservation status filter. The preview sh
 
 ```json
 {
-  "type": "LIST_PNRS",
+  "type": "LIST_BOOKINGS",
   "requestId": "c-9",
   "sessionId": "s-77e0",
   "lastProcessedSeq": 7,
@@ -824,6 +824,60 @@ Cancel the ticket identified by `ticketNumber`. If the ticket is eligible for ca
   "balance": 100000000,
   "transaction": {
     "amount": 33800000,
+    "status": "COMPLETED"
+  }
+}
+```
+
+### CHANGE_TICKET
+
+**Access** · Customer
+
+Replace an entirely unused ticket for the same passenger. Supply the new flight selections and optional add-ons. The server uses the original passenger and booking contact, calculates the replacement fare, and applies the refund and wallet charge in one transaction. A failed change preserves the original ticket and balance. Reuse the idempotency key when retrying an unanswered change.
+
+**Request**
+
+```json
+{
+  "type": "CHANGE_TICKET",
+  "requestId": "c-12",
+  "sessionId": "s-77e0",
+  "lastProcessedSeq": 9,
+  "ticketNumber": "7380000000001",
+  "idempotencyKey": "exchange-38c",
+  "booking": {
+    "flights": [
+      {
+        "flightId": "FL-VN215-0517",
+        "startLeg": 1,
+        "endLeg": 1,
+        "classType": "ECONOMY",
+        "airline": "VN"
+      }
+    ],
+    "addOns": []
+  }
+}
+```
+
+**Response**
+
+```json
+{
+  "requestId": "c-12",
+  "sessionId": "s-77e0",
+  "seq": 10,
+  "code": 200,
+  "bookingId": "FE129C",
+  "ticketNumber": "7380000000002",
+  "status": "CONFIRMED",
+  "balance": 97400000,
+  "transaction": {
+    "amount": 2600000,
+    "status": "COMPLETED"
+  },
+  "refundTransaction": {
+    "amount": 2400000,
     "status": "COMPLETED"
   }
 }
@@ -1150,15 +1204,16 @@ Errors use the root-level `error` field defined in [protocol.md](protocol.md#err
 
 | Code | Error | Meaning |
 |---|---|---|
-| 400 | `E_INVALID_PNR` | The PNR draft or its passenger or flight selections are invalid. |
+| 400 | `E_INVALID_BOOKING` | The booking draft or its passenger or flight selections are invalid. |
 | 400 | `E_INVALID_ITINERARY` | The selected leg range, flight endpoints, connections, or timing are invalid. |
 | 402 | `E_INSUFFICIENT_BALANCE` | The balance cannot cover ticketing. |
 | 404 | `E_FLIGHT_NOT_FOUND` | The scheduled flight is unknown. |
-| 404 | `E_PNR_NOT_FOUND` | The reservation is unknown or inaccessible. |
+| 404 | `E_BOOKING_NOT_FOUND` | The reservation is unknown or inaccessible. |
 | 404 | `E_TICKET_NOT_FOUND` | The ticket is unknown or inaccessible. |
 | 409 | `E_IDEMPOTENCY_CONFLICT` | The key was already used with different inputs. |
 | 409 | `E_SOLD_OUT` | At least one covered leg lacks seats in the selected class. |
 | 409 | `E_NOT_CANCELLABLE` | The ticket is ineligible for cancellation. |
+| 409 | `E_NOT_CHANGEABLE` | At least one coupon on the ticket is no longer open. |
 
 **Error response**
 

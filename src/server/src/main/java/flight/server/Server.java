@@ -1,0 +1,104 @@
+package flight.server;
+
+import java.io.IOException;
+import java.net.*;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.time.YearMonth;
+import java.util.Set;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static flight.server.Wire.*;
+
+final class Server implements AutoCloseable {
+    private final Database database;
+    final MessageLog log;
+    final SessionRegistry sessions=new SessionRegistry();
+    final ConnectionRegistry connections=new ConnectionRegistry();
+    private final ThreadPoolExecutor workers;
+    private final ExecutorService readers=Executors.newCachedThreadPool();
+    private final Set<Connection> open=ConcurrentHashMap.newKeySet();
+    private final Semaphore capacity=new Semaphore(512);
+    private final ServerSocket listener;
+    private final CommandMux mux;
+    private final Thread dispatcher;
+    private final Thread mail;
+    private final AtomicBoolean closed=new AtomicBoolean();
+
+    Server() throws Exception {
+        int port=option("FLIGHT_PORT",4700,1,65535);
+        int count=option("FLIGHT_WORKERS",8,1,64);
+        listener=new ServerSocket();
+        Database openedDatabase=null;
+        MessageLog openedLog=null;
+        try {
+            listener.bind(new InetSocketAddress(env("FLIGHT_BIND","127.0.0.1"),port));
+            openedDatabase=new Database(env("FLIGHT_DB","flight-ticket.db"));
+            MonthlySchedule.populateEmpty(openedDatabase,YearMonth.now());
+            openedLog=new MessageLog(Path.of(env("FLIGHT_LOG","flight-server.jsonl")));
+            database=openedDatabase;
+            log=openedLog;
+            mux=new CommandMux(database);
+            dispatcher=new Thread(new EventDispatcher(database,sessions,log),"flight-notifications");
+            mail=new Thread(new TicketDelivery(database,log),"ticket-email");
+            workers=new ThreadPoolExecutor(count,count,0,TimeUnit.SECONDS,new SynchronousQueue<>());
+        } catch(Exception failure) {
+            listener.close();
+            if(openedLog!=null) openedLog.close();
+            if(openedDatabase!=null) openedDatabase.close();
+            throw failure;
+        }
+    }
+
+    String address() { return listener.getInetAddress().getHostAddress()+":"+listener.getLocalPort(); }
+
+    void serve() throws IOException {
+        workers.prestartAllCoreThreads();
+        dispatcher.start();
+        mail.start();
+        System.out.println("Flight Ticket Server\n"+address());
+        while(!closed.get()) {
+            Socket socket;
+            try { socket=listener.accept(); }
+            catch(SocketException failure) {
+                if(closed.get()) return;
+                throw failure;
+            }
+            if(!capacity.tryAcquire()) { socket.close(); continue; }
+            var info=connections.opened(socket);
+            var connection=new Connection(socket,sessions,info,mux,log,workers);
+            open.add(connection);
+            try {
+                readers.execute(()->{
+                    try { connection.run(); }
+                    finally { open.remove(connection); capacity.release(); }
+                });
+            } catch(RejectedExecutionException stop) {
+                open.remove(connection);
+                capacity.release();
+                connection.close();
+                return;
+            }
+        }
+    }
+
+    @Override public void close() {
+        if(!closed.compareAndSet(false,true)) return;
+        try { listener.close(); } catch(IOException ignored) {}
+        sessions.shutdown();
+        open.forEach(Connection::close);
+        dispatcher.interrupt();
+        mail.interrupt();
+        readers.shutdownNow();
+        workers.shutdown();
+        try {
+            readers.awaitTermination(5,TimeUnit.SECONDS);
+            workers.awaitTermination(5,TimeUnit.SECONDS);
+            dispatcher.join(2000);
+            mail.join(2000);
+        } catch(InterruptedException stop) { Thread.currentThread().interrupt(); }
+        try { database.close(); } catch(SQLException error) { System.err.println(error.getMessage()); }
+        try { log.close(); } catch(IOException error) { System.err.println(error.getMessage()); }
+    }
+}

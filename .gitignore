@@ -1,0 +1,5 @@
+/build/
+/flight-ticket.db*
+/flight-server.jsonl
+/src/client/target/
+/src/server/target/

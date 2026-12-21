@@ -116,7 +116,7 @@ The acknowledgment uses the normal reply envelope.
 {"requestId":"c-5","sessionId":"s-77e0","seq":10,"code":200}
 ```
 
-The server first registers the subscription with the shared event queue, then streams all stored flight-change events for the user in database order. After the backlog, it sends live flight changes on the same stream and request ID. Every event is persisted before dispatch. Each active subscription for the same user receives its own copy and uses its own session sequence.
+The server first registers the subscription with the shared event queue, then streams all stored flight-change events for the user in database order. After the backlog, it sends live flight changes on the same stream and request ID. Every event is persisted before dispatch. Each active subscription for the same user receives its own copy and uses its own session sequence. Flight-change events identify the flight and its status. Delays use `DELAYED`. An event can include a new departure time or a cancellation reason.
 
 ```json
 {

@@ -1,6 +1,6 @@
 # Server Architecture
 
-The server accepts TCP connections and dispatches commands by request type. Business rules are defined in [flight_req.md](flight_req.md). Storage design is separate. This architecture describes the proposed connection and delivery model. [Protocol](protocol.md) and [commands](commands.md) still need to be aligned with it.
+The server accepts TCP connections and dispatches commands by request type. Business rules are defined in [flight_req.md](flight_req.md). Storage design is separate. The Java server implements the TCP transport described in [protocol.md](protocol.md) and dispatches the commands in [commands.md](commands.md).
 
 ## Server components
 
@@ -85,3 +85,19 @@ The OS buffers TCP bytes for each connection. The mux dispatches directly to the
 - The subscription task uses an interruptible blocking wait for live events and submits output to the session writer. It occupies no command worker and holds no session lock while waiting.
 - During an SSE subscription, the client periodically sends KEEPALIVE carrying lastProcessedSeq, including while no commands are running. The session reader applies the acknowledgment immediately. Each valid KEEPALIVE renews the 15-minute session idle timeout. KEEPALIVE uses no command worker and produces no queued reply.
 - A successful session resume retains any existing subscription and its request ID. The client does not retry NOTIFICATION_SUB. A new session opens its own subscription. Logout or expiry stops the subscription. Notification recipient identity is based on userId. Multiple sessions for the same user share one recipient and the same stored flight-change history. Each active subscription receives the live changes independently.
+
+## Server monitoring
+
+```text
+TCP connections ----> Connection registry ----> Connections tab
+      |
+      +-------------> Per-connection log -----> Message log
+
+Sessions -----------> Session registry -------> Sessions tab
+      |
+      +-------------> Replay queue -----------> Sequence inspection
+```
+
+The Swing monitor lists open and closed connections for the current server run. Select a connection to inspect its peer address, session, message counts, last sent sequence, acknowledgments, and full message history. Replayed sends are marked in the connection log. The JSONL file also records connection open and close events.
+
+The Sessions tab shows active, detached, expired, and signed-out sessions. A selected session exposes its authenticated user, socket, activity, subscription, running commands, sequence counters, and retained frames. Inspection reads snapshots and does not acknowledge or remove frames.
