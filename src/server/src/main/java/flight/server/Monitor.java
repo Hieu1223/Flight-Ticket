@@ -157,7 +157,7 @@ final class Monitor {
                     log.rows(java.util.stream.IntStream.range(0,page.entries().size()).mapToObj(index->{
                         var item=page.entries().get(index);
                         var message=child(item,"message");
-                        var type=message.has("type")?str(message,"type"):message.has("event")?str(message,"event"):
+                        var type=message.has("event")?str(message,"event"):message.has("handler")?str(message,"handler"):
                             message.has("error")?str(message,"error"):str(message,"code");
                         if(item.has("replay")) type+=" · replay";
                         return new Line(Integer.toString(page.offset()+index),
@@ -223,7 +223,7 @@ final class Monitor {
         var row=sessionRows.stream().filter(value->id.equals(value.id())).findFirst().orElse(null);
         sessionInfo.setText(row==null?" ":row.state()+"   ·   "+row.id()+"   ·   User "+(row.userId().isEmpty()?"—":row.userId())
             +"   ·   Created "+clock(row.created())+"   ·   Last activity "+clock(row.activity())
-            +"   ·   Subscription "+(row.subscription().isEmpty()?"—":row.subscription())+"   ·   Event cursor "+row.eventCursor());
+            +"   ·   Event listener "+(row.subscription().isEmpty()?"—":row.subscription())+"   ·   Event cursor "+row.eventCursor());
         sessionQueue.show(row,"");
     }
 

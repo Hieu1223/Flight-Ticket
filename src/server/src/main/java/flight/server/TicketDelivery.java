@@ -16,7 +16,8 @@ final class TicketDelivery implements Runnable {
     private final String sender=env("FLIGHT_SMTP_FROM","");
     private final String user=env("FLIGHT_SMTP_USER","");
     private final String password=env("FLIGHT_SMTP_PASSWORD","");
-    private final String caFile=env("FLIGHT_SMTP_CA_FILE","");
+    private final String caFile=env("FLIGHT_SMTP_CA_FILE","").isEmpty()
+        ? "" : configuredPath("FLIGHT_SMTP_CA_FILE","").toString();
     private final boolean local=env("FLIGHT_SMTP_LOCAL_RELAY","0").equals("1");
 
     TicketDelivery(Database database,MessageLog log) {

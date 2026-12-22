@@ -2,8 +2,11 @@ package flight.server;
 
 import com.google.gson.*;
 import java.io.*;
+import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
 import java.nio.charset.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
@@ -92,7 +95,39 @@ final class Wire {
 
     static String env(String key,String fallback) {
         var value=System.getenv(key);
-        return value==null || value.isEmpty() ? fallback : value;
+        if(value!=null&&!value.isEmpty()) return value;
+        var setting=RuntimeConfig.VALUES.get(key);
+        if(setting==null||setting.isJsonNull()) return fallback;
+        if(!setting.isJsonPrimitive()) throw new IllegalArgumentException("Invalid server setting "+key);
+        return setting.getAsString();
+    }
+
+    private static final class RuntimeConfig {
+        static final Path DIRECTORY=directory();
+        static final JsonObject VALUES=load();
+
+        private static Path directory() {
+            try {
+                var location=Path.of(Wire.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+                return Files.isDirectory(location)?location:location.getParent();
+            } catch(URISyntaxException error) {
+                throw new IllegalStateException("Cannot locate server executable",error);
+            }
+        }
+
+        private static JsonObject load() {
+            var path=DIRECTORY.resolve("server.config.json");
+            if(Files.notExists(path)) return new JsonObject();
+            try(var input=Files.newBufferedReader(path)) {
+                var values=JSON.fromJson(input,JsonObject.class);
+                if(values!=null) return values;
+            } catch(IOException|JsonParseException ignored) {}
+            throw new IllegalArgumentException("Cannot read JSON config: "+path);
+        }
+    }
+
+    static Path configuredPath(String key,String fallback) {
+        return RuntimeConfig.DIRECTORY.resolve(env(key,fallback)).normalize();
     }
 
     static int option(String key, int fallback, int minimum, int maximum) {

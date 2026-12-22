@@ -29,9 +29,10 @@ final class MonthlySchedule {
 
     private MonthlySchedule() {}
 
-    static void populateEmpty(Database database,YearMonth month) {
+    static void populateUpcoming(Database database,YearMonth month) {
         database.transact(state->{
-            if(child(state,"flights").isEmpty()) populate(state,month);
+            populate(state,month);
+            populate(state,month.plusMonths(1));
             return null;
         });
     }

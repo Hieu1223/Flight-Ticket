@@ -20,7 +20,7 @@ final class FlightSearch {
     private final FlightWindow window;
     private final JTextField origin = Ui.text("", 5);
     private final JTextField destination = Ui.text("", 5);
-    private final JComboBox<String> mode = new JComboBox<>(new String[]{"Outbound", "Return"});
+    private final JComboBox<String> mode = new JComboBox<>(new String[]{"One-way", "Return"});
     private final DateField outboundDate = new DateField("", 10);
     private final DateField returnDate = new DateField("", 10);
     private final JPanel returnDateField = Ui.field("Return date", returnDate);
@@ -32,7 +32,7 @@ final class FlightSearch {
     private final JLabel resultsTitle = Ui.title("Outbound flights");
     private final JButton select = Ui.button("Select outbound", this::selectFlight);
     private final JButton searchReturn = Ui.button("Search return", this::searchReturn);
-    private final JButton reserve = Ui.button("Continue to payment", this::checkout);
+    private final JButton reserve = Ui.button("Continue to booking", this::checkout);
     private final JButton remove = Ui.button("Remove", this::removeSelected);
     private final JButton previous = Ui.button("Previous", this::previousPage);
     private final JButton next = Ui.button("Next", this::nextPage);
@@ -54,10 +54,11 @@ final class FlightSearch {
         trip.setFont(Ui.FONT);
         trip.getSelectionModel().addListSelectionListener(event -> updateButtons());
 
-        var submit = Ui.button("Search outbound", this::search);
+        var submit = Ui.button("Search flights", this::search);
         submit.setForeground(Ui.BLUE);
         var controls = Ui.stack(
-            Ui.row(Ui.field("Trip", mode), Ui.field("Origin", origin), Ui.field("Destination", destination),
+            Ui.row(Ui.field("Trip", mode), Ui.field("From", origin), Ui.field("To", destination),
+                Ui.button("Swap airports", this::swapAirports),
                 Ui.field("Outbound date", outboundDate), returnDateField, Ui.field("Airline", airline)),
             Ui.row(submit, searchReturn, Ui.button("Airports", this::airports)));
         origin.addActionListener(event -> search());
@@ -92,6 +93,13 @@ final class FlightSearch {
 
     private boolean isReturn() {
         return mode.getSelectedIndex() == 1;
+    }
+
+    private void swapAirports() {
+        String from = origin.getText();
+        origin.setText(destination.getText());
+        destination.setText(from);
+        clearTrip();
     }
 
     private void updateButtons() {

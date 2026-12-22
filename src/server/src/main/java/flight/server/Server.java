@@ -2,7 +2,6 @@ package flight.server;
 
 import java.io.IOException;
 import java.net.*;
-import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.YearMonth;
 import java.util.Set;
@@ -34,9 +33,9 @@ final class Server implements AutoCloseable {
         MessageLog openedLog=null;
         try {
             listener.bind(new InetSocketAddress(env("FLIGHT_BIND","127.0.0.1"),port));
-            openedDatabase=new Database(env("FLIGHT_DB","flight-ticket.db"));
-            MonthlySchedule.populateEmpty(openedDatabase,YearMonth.now());
-            openedLog=new MessageLog(Path.of(env("FLIGHT_LOG","flight-server.jsonl")));
+            openedDatabase=new Database(configuredPath("FLIGHT_DB","flight-ticket.db").toString());
+            MonthlySchedule.populateUpcoming(openedDatabase,YearMonth.now());
+            openedLog=new MessageLog(configuredPath("FLIGHT_LOG","flight-server.jsonl"));
             database=openedDatabase;
             log=openedLog;
             mux=new CommandMux(database);

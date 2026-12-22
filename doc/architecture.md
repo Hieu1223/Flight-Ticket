@@ -2,7 +2,13 @@
 
 The server accepts TCP connections and dispatches commands by request type. Business rules are defined in [flight_req.md](flight_req.md). Storage design is separate. The Java server implements the TCP transport described in [protocol.md](protocol.md) and dispatches the commands in [commands.md](commands.md).
 
-The client and server Maven modules target Java 25. Build and run them with JDK 25; the Java runtime launcher configuration also uses Java 25.
+The client and server Maven modules compile for Java 25. Build and run them with JDK 25 or newer.
+
+## Runtime configuration
+
+Copy [server.config.example.json](../server.config.example.json) to `server.config.json` beside `flight-server.jar` and [client.config.example.json](../client.config.example.json) to `client.config.json` beside `flight-client.jar`. The server file configures its listener, database, logging, initial admin account, and mail delivery. The client file configures the server host and port. The server resolves relative data paths from its JAR directory. When running loose classes, place the config at the classpath root containing the application's compiled classes.
+
+An environment variable with the same name overrides a JSON setting. If a file or setting is absent, the application uses its default. The local config files are ignored by Git. To create the initial admin account, set `FLIGHT_ADMIN_PASSWORD` in the server config before startup, then sign in as `admin`.
 
 ## Server components
 

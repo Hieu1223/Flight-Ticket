@@ -15,10 +15,17 @@ final class CommandMux {
         bookings=new Bookings(database);
     }
 
-    JsonObject dispatch(String command,JsonObject request,Session session) {
+    JsonObject dispatch(String command,JsonObject request,Session session,String requestId) {
         if(!session.active()) throw error(401,"E_SESSION_INVALID");
         return switch(command) {
-            case "REGISTER","LOGIN" -> authenticate(command,request,session);
+            case "REGISTER","LOGIN" -> {
+                authenticate(command,request,session,requestId);
+                yield null;
+            }
+            case "LOGOUT" -> {
+                session.logout(requestId);
+                yield null;
+            }
             case "LIST_AIRPORTS" -> Catalog.airports(request);
             case "SEARCH_FLIGHTS" -> catalog.search(request);
             case "GET_FLIGHT_STATS" -> catalog.stats(request);
@@ -29,12 +36,11 @@ final class CommandMux {
 
     private static final Object AUTHENTICATION=new Object();
 
-    private JsonObject authenticate(String command,JsonObject request,Session session) {
+    private void authenticate(String command,JsonObject request,Session session,String requestId) {
         synchronized(AUTHENTICATION) {
             if(session.user()!=null) throw error(403,"E_ALREADY_LOGGED_IN");
             var identity=command.equals("REGISTER")?accounts.register(request):accounts.login(request);
-            session.authenticate(identity.user());
-            return identity.reply();
+            session.authenticate(identity.user(),requestId,identity.reply());
         }
     }
 
@@ -42,6 +48,10 @@ final class CommandMux {
         var user=session.user();
         if(user==null) throw error(401,"E_NOT_AUTHENTICATED");
         return switch(command) {
+            case "LIST_FLIGHTS" -> {
+                if(!user.admin()) throw error(403,"E_FORBIDDEN");
+                yield catalog.listFlights(request);
+            }
             case "RESERVE_BOOKING" -> bookings.reserve(request,user);
             case "GET_BOOKING" -> bookings.get(request,user);
             case "LIST_BOOKINGS" -> bookings.list(request,user);

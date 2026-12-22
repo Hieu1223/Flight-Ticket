@@ -21,7 +21,7 @@ final class EventDispatcher implements Runnable {
                     var subscription=session.subscription();
                     if(subscription==null) continue;
                     int index=subscription.cursor();
-                    for(var event:database.events(index,256)) if(!session.notify(index++,event)) break;
+                    for(var event:database.events(index,256)) if(!session.notify(subscription.generation(),index++,event)) break;
                 }
                 database.awaitEvents(known);
             } catch(InterruptedException stop) {

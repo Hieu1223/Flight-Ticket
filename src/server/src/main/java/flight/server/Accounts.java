@@ -53,7 +53,7 @@ final class Accounts {
 
     static Auth identity(JsonObject account) {
         var user=new User(str(account,"userId"),str(account,"username"),account.get("admin").getAsBoolean());
-        return new Auth(user,obj("userId",user.id(),"username",user.name(),"balance",num(account,"balance")));
+        return new Auth(user,obj("userId",user.id(),"username",user.name(),"admin",user.admin(),"balance",num(account,"balance")));
     }
 
     static JsonObject account(JsonObject state,User user) {

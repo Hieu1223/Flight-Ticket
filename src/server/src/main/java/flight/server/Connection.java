@@ -4,7 +4,6 @@ import com.google.gson.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.CharacterCodingException;
-import java.util.HexFormat;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Executor;
 
@@ -46,17 +45,18 @@ final class Connection implements Runnable {
             var id=text(hello,"requestId",80);
             SessionRegistry.Bound bound;
             try {
-                if(!text(hello,"type",40).equals("CONNECT")) throw error(401,"E_SESSION_INVALID");
+                if(!text(hello,"handler",40).equals("CONNECT")) throw error(401,"E_SESSION_INVALID");
                 bound=sessions.connect(hello,attachment);
             } catch(Failure failure) {
                 var response=failure.reply();
+                response.addProperty("handler","RESPONSE");
                 response.addProperty("requestId",id);
                 response.add("sessionId",JsonNull.INSTANCE);
                 send(output,response,frame(response),false);
                 return;
             }
             session=bound.session();
-            var reply=obj("requestId",id,"sessionId",session.id,"code",200,"maxOutstandingCommands",Session.COMMAND_LIMIT);
+            var reply=obj("handler","RESPONSE","requestId",id,"sessionId",session.id,"code",200,"maxOutstandingCommands",Session.COMMAND_LIMIT);
             send(output,reply,frame(reply),false);
             socket.setSoTimeout(0);
             var established=session;
@@ -104,7 +104,7 @@ final class Connection implements Runnable {
         String decoded;
         try { decoded=decode(raw); }
         catch(CharacterCodingException malformed) {
-            log.record(info.id,"RECEIVE",obj("error","INVALID_JSON","rawHex",HexFormat.of().formatHex(raw)),false);
+            log.record(info.id,"RECEIVE",obj("error","INVALID_JSON","bytes",raw.length),false);
             return INVALID;
         }
         try {
@@ -115,7 +115,7 @@ final class Connection implements Runnable {
                 return message;
             }
         } catch(JsonParseException ignored) {}
-        log.record(info.id,"RECEIVE",obj("error","INVALID_JSON","raw",decoded),false);
+        log.record(info.id,"RECEIVE",obj("error","INVALID_JSON","bytes",raw.length),false);
         return INVALID;
     }
 
@@ -125,16 +125,14 @@ final class Connection implements Runnable {
         boolean admitted=false;
         try {
             key=text(request,"requestId",80);
-            command=text(request,"type",40);
-            if(!session.id.equals(text(request,"sessionId",80))) throw error(401,"E_SESSION_INVALID");
+            command=text(request,"handler",40);
             long ack=number(request,"lastProcessedSeq",0,Long.MAX_VALUE);
             if(!session.acknowledge(attachment,ack)) return false;
             if(command.equals("KEEPALIVE")) return true;
             admitted=session.admit(attachment);
             if(!admitted) return false;
             switch(command) {
-                case "CONNECT" -> throw invalid("type");
-                case "NOTIFICATION_SUB" -> session.subscribe(key);
+                case "CONNECT" -> throw invalid("handler");
                 default -> submit(session,key,command,request);
             }
         } catch(Failure failure) {
@@ -150,7 +148,7 @@ final class Connection implements Runnable {
         try {
             workers.execute(()->{
                 JsonObject response;
-                try { response=mux.dispatch(command,request,session); }
+                try { response=mux.dispatch(command,request,session,id); }
                 catch(Failure failure) { response=failed(command,failure); }
                 catch(IllegalStateException|IllegalArgumentException malformed) {
                     if(malformed.getCause()==null) response=failed(command,error(400,"E_VALIDATION"));
@@ -162,7 +160,7 @@ final class Connection implements Runnable {
                     log.record(info.id,"ERROR",obj("requestId",id,"error",failure.toString()),false);
                     response=failed(command,error(500,"E_INTERNAL"));
                 }
-                session.reply(id,response);
+                if(response!=null) session.reply(id,response);
             });
         } catch(RejectedExecutionException busy) {
             session.reply(id,failed(command,error(503,"E_BUSY")));

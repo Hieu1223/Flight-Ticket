@@ -3,3 +3,6 @@
 /flight-server.jsonl
 /src/client/target/
 /src/server/target/
+/server.config.json
+/client.config.json
+/.github/

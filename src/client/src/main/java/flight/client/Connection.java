@@ -5,6 +5,8 @@ import com.google.gson.JsonParser;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -19,8 +21,8 @@ final class Connection implements AutoCloseable {
     private final Object opening = new Object();
     private final Map<String, CompletableFuture<JsonObject>> pending = new HashMap<>();
     private final ScheduledExecutorService maintenance = Executors.newSingleThreadScheduledExecutor(task -> daemon(task, "flight-keepalive"));
-    private final String host = System.getenv().getOrDefault("FLIGHT_HOST", "127.0.0.1");
-    private final int port = Integer.parseInt(System.getenv().getOrDefault("FLIGHT_PORT", "4700"));
+    private final String host;
+    private final int port;
     private Link link;
     private String session;
     private long processed;
@@ -30,7 +32,38 @@ final class Connection implements AutoCloseable {
     private volatile Runnable sessionLost = () -> {};
 
     Connection() {
+        var settings = readSettings();
+        host = setting(settings, "FLIGHT_HOST", "127.0.0.1");
+        port = Integer.parseInt(setting(settings, "FLIGHT_PORT", "4700"));
+        if (host.isBlank() || port < 1 || port > 65535) throw new IllegalArgumentException("Invalid client host or port");
         maintenance.scheduleWithFixedDelay(this::maintain, 1, 1, TimeUnit.SECONDS);
+    }
+
+    private static JsonObject readSettings() {
+        Path path;
+        try {
+            var location = Path.of(Connection.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            path = (Files.isDirectory(location) ? location : location.getParent()).resolve("client.config.json");
+        } catch (URISyntaxException error) {
+            throw new IllegalStateException("Cannot locate client executable", error);
+        }
+        if (Files.notExists(path)) return new JsonObject();
+        try (var input = Files.newBufferedReader(path)) {
+            var value = JsonParser.parseReader(input);
+            if (value.isJsonObject()) return value.getAsJsonObject();
+        } catch (IOException | com.google.gson.JsonParseException ignored) {
+            // Report the file name without echoing its content.
+        }
+        throw new IllegalArgumentException("Cannot read JSON config: " + path);
+    }
+
+    private static String setting(JsonObject settings, String key, String fallback) {
+        var override = System.getenv(key);
+        if (override != null && !override.isEmpty()) return override;
+        var value = settings.get(key);
+        if (value == null || value.isJsonNull()) return fallback;
+        if (!value.isJsonPrimitive()) throw new IllegalArgumentException("Invalid client setting " + key);
+        return value.getAsString();
     }
 
     void onEvent(Consumer<JsonObject> callback) { events = callback; }
@@ -52,11 +85,11 @@ final class Connection implements AutoCloseable {
                 socket.setTcpNoDelay(true);
                 socket.setSoTimeout(5000);
                 var next = new Link(socket);
-                var request = obj("type", "CONNECT", "requestId", id(), "lastProcessedSeq", cursor);
+                var request = obj("handler", "CONNECT", "requestId", id(), "lastProcessedSeq", cursor);
                 if (resume != null) request.addProperty("sessionId", resume);
                 write(next, request);
                 var response = read(next);
-                if (!str(request, "requestId").equals(str(response, "requestId")))
+                if (!"RESPONSE".equals(str(response, "handler")) || !str(request, "requestId").equals(str(response, "requestId")))
                     throw new IOException("Invalid connection response");
                 try {
                     checked(response);
@@ -88,7 +121,7 @@ final class Connection implements AutoCloseable {
 
     JsonObject call(String type, JsonObject fields) throws Exception {
         var request = fields.deepCopy();
-        request.addProperty("type", type);
+        request.addProperty("handler", type);
         String requestId = id();
         request.addProperty("requestId", requestId);
         var answer = new CompletableFuture<JsonObject>();
@@ -148,7 +181,7 @@ final class Connection implements AutoCloseable {
                 if (link != null && System.nanoTime() - lastPing < TimeUnit.SECONDS.toNanos(30)) return;
             }
             open();
-            transmit(obj("type", "KEEPALIVE", "requestId", id()));
+            transmit(obj("handler", "KEEPALIVE", "requestId", id()));
             synchronized (state) { lastPing = System.nanoTime(); }
         } catch (IOException | RuntimeException ignored) {
             // The next maintenance tick can resume the session.
@@ -171,7 +204,6 @@ final class Connection implements AutoCloseable {
     private Link transmit(JsonObject request) throws IOException {
         synchronized (state) {
             if (link == null) throw new Disconnected();
-            request.addProperty("sessionId", session);
             request.addProperty("lastProcessedSeq", processed);
             try {
                 write(link, request);
@@ -193,11 +225,12 @@ final class Connection implements AutoCloseable {
                     if (sequence < 1 || !session.equals(str(frame, "sessionId"))) break;
                     if (sequence <= processed) continue;
                     if (sequence != processed + 1) break;
-                    if (frame.has("event")) events.accept(frame);
-                    else {
+                    String handler = str(frame, "handler");
+                    if ("NOTIFICATION".equals(handler)) events.accept(frame);
+                    else if ("RESPONSE".equals(handler)) {
                         var reply = pending.get(str(frame, "requestId"));
                         if (reply != null) reply.complete(frame);
-                    }
+                    } else break;
                     processed = sequence;
                     state.notifyAll();
                 }

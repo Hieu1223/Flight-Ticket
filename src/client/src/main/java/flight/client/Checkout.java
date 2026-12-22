@@ -18,7 +18,8 @@ final class Checkout {
     private final JsonObject original;
     private final int passengerCount;
     private final long balance;
-    private final String operation = UUID.randomUUID().toString();
+    private String operation = UUID.randomUUID().toString();
+    private JsonObject lastDraft;
     private final List<Traveler> travelers = new ArrayList<>();
 
     Checkout(FlightWindow window, List<FlightSearch.Fare> fares, List<JsonObject> flights, JsonObject original, int passengerCount, long balance) {
@@ -34,25 +35,76 @@ final class Checkout {
         var email = Ui.text("", 27);
         var phone = Ui.text("", 27);
         var passengerTabs = new JTabbedPane();
+        var extrasTabs = new JTabbedPane();
         long baseFare = airfare();
         var price = new JLabel(vnd(baseFare));
-        var charges = Ui.form("Estimated total", price, "Wallet balance", new JLabel(vnd(balance)));
+        var extrasPrice = new JLabel(vnd(0));
+        var charges = Ui.form("Flight fares", new JLabel(vnd(baseFare)), "Extras", extrasPrice,
+            "Estimated total", price, "Wallet balance", new JLabel(vnd(balance)));
         for (int i = 0; i < passengerCount; ++i) {
             JsonObject passenger = original == null ? null : child(original, "passenger");
-            var traveler = new Traveler(passenger, flights, () -> price.setText(vnd(total())));
+            var traveler = new Traveler(passenger, flights, () -> {
+                long extras = travelers.stream().mapToLong(Traveler::price).sum();
+                extrasPrice.setText(vnd(extras));
+                price.setText(vnd(baseFare + extras));
+            });
             travelers.add(traveler);
-            var scroll = new JScrollPane(traveler.form);
-            scroll.setPreferredSize(new Dimension(610, 340));
-            passengerTabs.addTab(passenger == null ? "Passenger " + (i + 1) : str(passenger, "fullName"), scroll);
+            String title = passenger == null ? "Passenger " + (i + 1) : str(passenger, "fullName");
+            passengerTabs.addTab(title, scroll(traveler.form));
+            extrasTabs.addTab(title, scroll(traveler.extras));
         }
-        var dialog = new JDialog(window.frame, original == null ? "Payment" : "Change ticket", Dialog.ModalityType.APPLICATION_MODAL);
+        var dialog = new JDialog(window.frame, original == null ? "Book flights" : "Change ticket", Dialog.ModalityType.APPLICATION_MODAL);
         var confirm = new JButton(original == null ? "Pay with wallet" : "Confirm change");
         confirm.setFont(Ui.FONT);
         var close = Ui.button("Cancel", dialog::dispose);
+        var stages = new CardLayout();
+        var cards = new JPanel(stages);
+        var step = new JLabel();
+        var back = new JButton("Back");
+        var next = new JButton("Next");
+        Runnable passengers = () -> {
+            stages.show(cards, "passengers");
+            step.setText("Passengers");
+            back.setVisible(false);
+            next.setVisible(true);
+            confirm.setVisible(false);
+            dialog.getRootPane().setDefaultButton(next);
+        };
+        Runnable extras = () -> {
+            stages.show(cards, "extras");
+            step.setText("Extras");
+            back.setVisible(original == null);
+            next.setVisible(true);
+            confirm.setVisible(false);
+            dialog.getRootPane().setDefaultButton(next);
+        };
+        Runnable review = () -> {
+            stages.show(cards, "review");
+            step.setText("Review & pay");
+            back.setVisible(true);
+            next.setVisible(false);
+            confirm.setVisible(true);
+            dialog.getRootPane().setDefaultButton(confirm);
+        };
+        next.addActionListener(event -> {
+            try {
+                if ("Passengers".equals(step.getText())) {
+                    request(email.getText().strip(), phone.getText().strip());
+                    extras.run();
+                } else review.run();
+            } catch (IllegalArgumentException error) {
+                Ui.error(dialog, error.getMessage());
+            }
+        });
+        back.addActionListener(event -> {
+            if (confirm.isVisible()) extras.run();
+            else passengers.run();
+        });
         confirm.addActionListener(event -> {
             try {
                 var request = request(email.getText().strip(), phone.getText().strip());
                 confirm.setEnabled(false);
+                back.setEnabled(false);
                 close.setEnabled(false);
                 dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
                 window.submit(() -> window.call(original == null ? "RESERVE_BOOKING" : "CHANGE_TICKET", request), reply -> {
@@ -61,6 +113,7 @@ final class Checkout {
                     purchased.run();
                 }, failure -> {
                     confirm.setEnabled(true);
+                    back.setEnabled(failure instanceof Connection.ProtocolError);
                     close.setEnabled(true);
                     dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
                     window.report(failure);
@@ -72,18 +125,23 @@ final class Checkout {
             }
         });
         var recap = Ui.stack(fares.stream().map(fare -> new JLabel(fare.label())).toArray(Component[]::new));
-        if (original == null) recap.add(Ui.form("Email", email, "Phone", phone));
-        var controls = Ui.stack(charges, Ui.row(confirm, close));
+        var contact = Ui.form("Email", email, "Phone", phone);
+        cards.add(Ui.page(contact, passengerTabs, null), "passengers");
+        cards.add(extrasTabs, "extras");
+        cards.add(Ui.stack(recap, charges, new JLabel("Payment method: Wallet")), "review");
         dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        dialog.setContentPane(Ui.page(recap, passengerTabs, controls));
-        dialog.getRootPane().setDefaultButton(confirm);
+        dialog.setContentPane(Ui.page(step, cards, Ui.row(back, next, confirm, close)));
+        if (original == null) passengers.run();
+        else extras.run();
         dialog.pack();
         dialog.setLocationRelativeTo(window.frame);
         dialog.setVisible(true);
     }
 
-    private long total() {
-        return airfare() + travelers.stream().mapToLong(Traveler::price).sum();
+    private static JScrollPane scroll(JPanel form) {
+        var scroll = new JScrollPane(form);
+        scroll.setPreferredSize(new Dimension(610, 310));
+        return scroll;
     }
 
     private long airfare() {
@@ -106,6 +164,8 @@ final class Checkout {
             booking.add("passengers", people);
             booking.add("contact", obj("email", email, "phone", phone));
         } else booking.add("addOns", travelers.get(0).addOns());
+        if (lastDraft != null && !lastDraft.equals(booking)) operation = UUID.randomUUID().toString();
+        lastDraft = booking;
         var request = obj("idempotencyKey", operation, "booking", booking);
         if (original != null) request.addProperty("ticketNumber", str(original, "ticketNumber"));
         return request;
@@ -119,11 +179,12 @@ final class Checkout {
         if (reply.has("refundTransaction") && reply.get("refundTransaction").isJsonObject())
             content.add(Ui.form("Refund", new JLabel(vnd(num(child(reply, "refundTransaction"), "amount")))));
         if (reply.has("ticketNumber")) content.add(Ui.form("Ticket", new JLabel(str(reply, "ticketNumber"))));
-        Ui.show(window.frame, "Booking", content);
+        Ui.show(window.frame, original == null ? "Booking confirmed" : "Ticket changed", content);
     }
 
     private static final class Traveler {
         final JPanel form = Ui.stack();
+        final JPanel extras = Ui.stack();
         final JTextField name;
         final DateField birth;
         final JTextField document;
@@ -141,10 +202,11 @@ final class Checkout {
                 var addOns = new AddOns(flight, changed);
                 if (!addOns.choices.isEmpty()) {
                     options.add(addOns);
-                    form.add(Ui.row(new JLabel(str(flight, "flightNumber") + " · " + route(flight))));
-                    form.add(addOns.form);
+                    extras.add(Ui.row(new JLabel(str(flight, "flightNumber") + " · " + route(flight))));
+                    extras.add(addOns.form);
                 }
             }
+            if (options.isEmpty()) extras.add(new JLabel("No extras available for these flights."));
         }
 
         long price() {

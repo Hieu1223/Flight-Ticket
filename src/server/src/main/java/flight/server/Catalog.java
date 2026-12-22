@@ -168,6 +168,26 @@ final class Catalog {
         return result;
     }
 
+    JsonObject listFlights(JsonObject request) {
+        String date=request.has("operatingDate")?text(request,"operatingDate",10):"";
+        if(!date.isEmpty()&&!date(date)) throw invalid("operatingDate");
+        var flights=entries(database.read(),"flights").stream()
+            .filter(flight->date.isEmpty()||date.equals(str(flight,"operatingDate")))
+            .map(flight->{
+                var legs=rows(flight,"legs");
+                var row=route(flight,legs.getFirst(),legs.getLast());
+                row.add("status",flight.get("status"));
+                row.add("operatingDate",flight.get("operatingDate"));
+                return row;
+            })
+            .sorted(Comparator.comparing((JsonObject row)->time(str(row,"departTime")))
+                .thenComparing(row->str(row,"flightId")))
+            .toList();
+        var reply=page(flights,request,"flights");
+        reply.addProperty("total",flights.size());
+        return reply;
+    }
+
     JsonObject search(JsonObject request) {
         var filter=object(request,"filter");
         var state=database.read();

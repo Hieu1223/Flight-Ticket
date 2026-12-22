@@ -13,16 +13,67 @@ import java.util.List;
 import static flight.client.Jsons.*;
 
 final class FlightAdministration {
+    private static final int PAGE_SIZE = 20;
+    private static final String[] COLUMNS = {"Flight", "Airline", "Route", "Departure", "Arrival", "Status"};
     final JPanel page;
     private final FlightWindow window;
     private final JTextField flightId = Ui.text("", 20);
+    private final DateField dateFilter = new DateField(LocalDate.now().toString(), 10);
+    private final JTable flights = Ui.table(COLUMNS);
+    private List<JsonObject> displayed = List.of();
+    private String activeDate = "";
+    private int offset;
+    private final JButton previous = Ui.button("Previous", () -> load(Math.max(0, offset - PAGE_SIZE), activeDate));
+    private final JButton next = Ui.button("Next", this::nextPage);
+    private final JLabel count = new JLabel();
     private final JLabel result = new JLabel();
 
     FlightAdministration(FlightWindow window) {
         this.window = window;
+        flights.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        flights.getSelectionModel().addListSelectionListener(event -> {
+            int row = flights.getSelectedRow();
+            if (row >= 0) flightId.setText(str(displayed.get(flights.convertRowIndexToModel(row)), "flightId"));
+        });
+        dateFilter.addActionListener(event -> refresh());
+        previous.setEnabled(false);
+        next.setEnabled(false);
+        var filters = Ui.row(Ui.field("Operating date (optional)", dateFilter), Ui.button("Show flights", this::refresh));
         var controls = Ui.row(Ui.field("Flight ID", flightId), Ui.button("Details", this::details),
-            Ui.button("Update", this::update), Ui.button("Cancel flight", this::cancel), Ui.button("Create flight", this::create));
-        page = Ui.page(Ui.stack(Ui.row(Ui.title("Flight administration")), controls), Ui.row(result), null);
+            Ui.button("Edit flight", this::update), Ui.button("Cancel flight", this::cancel), Ui.button("Add flight", this::create));
+        page = Ui.page(Ui.stack(Ui.title("Flight administration"), filters, controls), Ui.tableScroll(flights, 370),
+            Ui.stack(Ui.row(previous, next, count), result));
+    }
+
+    void refresh() {
+        try {
+            String date = dateFilter.getText().strip();
+            load(0, date.isEmpty() ? "" : LocalDate.parse(date).toString());
+        } catch (java.time.DateTimeException error) {
+            window.status("Enter a valid operating date");
+        }
+    }
+
+    private void nextPage() { load(offset + displayed.size(), activeDate); }
+
+    private void load(int start, String date) {
+        var request = obj("offset", start, "limit", PAGE_SIZE);
+        if (!date.isEmpty()) request.addProperty("operatingDate", date);
+        window.submit(() -> window.call("LIST_FLIGHTS", request), reply -> {
+            flights.clearSelection();
+            flightId.setText("");
+            displayed = rows(reply, "flights");
+            offset = start;
+            activeDate = date;
+            Ui.model(flights, COLUMNS, displayed.stream().map(flight -> new Object[]{
+                str(flight, "flightNumber"), str(flight, "airline"), route(flight),
+                str(flight, "departTime"), str(flight, "arriveTime"), str(flight, "status")
+            }).toList());
+            long total = num(reply, "total");
+            count.setText(displayed.isEmpty() ? "No flights" : (start + 1) + "–" + (start + displayed.size()) + " of " + total);
+            previous.setEnabled(start > 0);
+            next.setEnabled(!displayed.isEmpty() && start + displayed.size() < total);
+        });
     }
 
     private void details() {
@@ -56,7 +107,10 @@ final class FlightAdministration {
         var reason = Ui.text("", 30);
         if (!Ui.confirm(window.frame, "Cancel flight", Ui.form("Flight ID", new JLabel(id), "Reason", reason), "Cancel flight")) return;
         window.submit(() -> window.call("CANCEL_FLIGHT", obj("flightId", id, "reason", reason.getText().strip())),
-            reply -> result.setText(id + " · " + str(reply, "status") + " · " + num(reply, "affectedBookings") + " bookings"));
+            reply -> {
+                result.setText(id + " · " + str(reply, "status") + " · " + num(reply, "affectedBookings") + " bookings");
+                load(offset, activeDate);
+            });
     }
 
     private void editor(JsonObject flight) {
@@ -114,6 +168,8 @@ final class FlightAdministration {
                     flightId.setText(str(saved, "flightId"));
                     result.setText(str(saved, "flightNumber") + " · " + route(saved) + " · "
                         + str(saved, "departTime") + " · " + str(saved, "status"));
+                    dateFilter.setText(str(saved, "operatingDate"));
+                    refresh();
                 });
             } catch (java.time.DateTimeException error) {
                 Ui.error(dialog, "Invalid operating date or flight time");

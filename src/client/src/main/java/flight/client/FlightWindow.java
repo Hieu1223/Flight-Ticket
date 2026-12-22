@@ -23,9 +23,13 @@ final class FlightWindow {
     final JFrame frame = new JFrame("Flight Ticket");
     final JTabbedPane tabs = new JTabbedPane();
     private final JLabel account = new JLabel();
-    private final JButton signIn = Ui.button("Sign in", () -> authenticate(false));
-    private final JButton register = Ui.button("Register", () -> authenticate(true));
-    private final JButton signOut = Ui.button("Sign out", this::signOut);
+    private final CardLayout navigation = new CardLayout();
+    private final JPanel screens = new JPanel(navigation);
+    private final JTextField loginName = Ui.text("", 24);
+    private final JPasswordField loginPassword = new JPasswordField(24);
+    private final JButton signIn = Ui.button("Login", this::login);
+    private final JButton register = Ui.button("Register", this::registerAccount);
+    private final JButton signOut = Ui.button("Log out", this::signOut);
     private final JLabel status = new JLabel(" ");
     private final FlightSearch search;
     private final AccountViews views;
@@ -44,7 +48,7 @@ final class FlightWindow {
             status.setText("Session expired");
         }));
         tabs.addTab("Flights", search.page);
-        tabs.addTab("Bookings", views.bookings);
+        tabs.addTab("My Trips", views.bookings);
         tabs.addTab("Tickets", views.tickets);
         tabs.addTab("Wallet", views.wallet);
         tabs.addTab("Notifications", views.notifications);
@@ -59,12 +63,23 @@ final class FlightWindow {
         header.setBackground(Color.WHITE);
         header.setBorder(new EmptyBorder(11, 20, 11, 20));
         header.add(Ui.title("Flight Ticket"), BorderLayout.WEST);
-        header.add(Ui.row(account, signIn, register, signOut), BorderLayout.EAST);
+        header.add(Ui.row(account, signOut), BorderLayout.EAST);
 
         var content = new JPanel(new BorderLayout(0, 8));
         content.setBackground(Ui.PAPER);
         content.add(header, BorderLayout.NORTH);
-        content.add(tabs, BorderLayout.CENTER);
+        var login = new JPanel(new GridBagLayout());
+        login.setOpaque(false);
+        login.add(Ui.stack(Ui.title("Login"), Ui.form("Username", loginName, "Password", loginPassword),
+            Ui.row(signIn, register, Ui.button("Exit", frame::dispose))));
+        loginPassword.addActionListener(event -> login());
+        var adminTabs = new JTabbedPane();
+        adminTabs.addTab("Flights", admin.page);
+        screens.add(login, "login");
+        screens.add(tabs, "customer");
+        screens.add(adminTabs, "admin");
+        content.add(screens, BorderLayout.CENTER);
+        navigation.show(screens, "login");
         status.setBorder(new EmptyBorder(0, 20, 7, 20));
         status.setForeground(Ui.INK);
         content.add(status, BorderLayout.SOUTH);
@@ -172,13 +187,11 @@ final class FlightWindow {
         boolean changed = !name.equals(username);
         username = name;
         account.setText(name);
-        signIn.setVisible(!signedIn());
-        register.setVisible(!signedIn());
+        frame.getRootPane().setDefaultButton(signedIn() ? null : signIn);
         signOut.setVisible(signedIn());
         for (int index = 1; index <= 4; ++index) tabs.setEnabledAt(index, signedIn());
-        if ("admin".equals(name) && tabs.indexOfComponent(admin.page) < 0) tabs.addTab("Administration", admin.page);
-        if (!"admin".equals(name)) tabs.remove(admin.page);
         if (!signedIn()) {
+            navigation.show(screens, "login");
             tabs.setSelectedIndex(0);
             views.clear();
             if (changed) search.clearTrip();
@@ -186,31 +199,45 @@ final class FlightWindow {
     }
 
     private void signOut() {
-        submit(() -> { connection.reset(); return null; }, ignored -> setUser(""));
+        submit(() -> call("LOGOUT"), ignored -> setUser(""));
     }
 
-    private void authenticate(boolean create) {
+    private void login() {
+        if (busy) return;
+        authenticate("LOGIN", loginName.getText(), loginPassword, "");
+    }
+
+    private void registerAccount() {
         if (busy) return;
         var name = Ui.text("", 24);
-        var password = new JPasswordField(24);
         var email = Ui.text("", 24);
-        String action = create ? "Register" : "Sign in";
-        var form = create ? Ui.form("Username", name, "Email", email, "Password", password)
-            : Ui.form("Username", name, "Password", password);
-        if (!Ui.confirm(frame, action, form, action)) return;
-        char[] secret = password.getPassword();
-        var fields = obj("username", name.getText().strip(), "password", new String(secret));
+        var password = new JPasswordField(24);
+        var confirmation = new JPasswordField(24);
+        var form = Ui.form("Username", name, "Email", email, "Password", password, "Confirm password", confirmation);
+        if (!Ui.confirm(frame, "Create account", form, "Register")) return;
+        var secret = password.getPassword();
+        var repeated = confirmation.getPassword();
+        boolean matches = Arrays.equals(secret, repeated);
         Arrays.fill(secret, '\0');
-        if (create) fields.addProperty("email", email.getText().strip());
-        submit(() -> {
-            var reply = call(create ? "REGISTER" : "LOGIN", fields);
-            try {
-                call("NOTIFICATION_SUB");
-            } catch (Exception error) {
-                connection.reset();
-                throw error;
-            }
-            return reply;
-        }, reply -> setUser(str(reply, "username")));
+        Arrays.fill(repeated, '\0');
+        if (!matches) {
+            status("Passwords do not match");
+            return;
+        }
+        authenticate("REGISTER", name.getText(), password, email.getText());
+    }
+
+    private void authenticate(String handler, String name, JPasswordField password, String email) {
+        char[] secret = password.getPassword();
+        var fields = obj("username", name.strip(), "password", new String(secret));
+        Arrays.fill(secret, '\0');
+        password.setText("");
+        if ("REGISTER".equals(handler)) fields.addProperty("email", email.strip());
+        submit(() -> call(handler, fields), reply -> {
+            setUser(str(reply, "username"));
+            boolean administrator = reply.has("admin") && reply.get("admin").getAsBoolean();
+            navigation.show(screens, administrator ? "admin" : "customer");
+            if (administrator) admin.refresh();
+        });
     }
 }
