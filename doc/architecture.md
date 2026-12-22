@@ -2,6 +2,8 @@
 
 The server accepts TCP connections and dispatches commands by request type. Business rules are defined in [flight_req.md](flight_req.md). Storage design is separate. The Java server implements the TCP transport described in [protocol.md](protocol.md) and dispatches the commands in [commands.md](commands.md).
 
+The client and server Maven modules target Java 25. Build and run them with JDK 25; the Java runtime launcher configuration also uses Java 25.
+
 ## Server components
 
 ```text
