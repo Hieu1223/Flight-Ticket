@@ -255,6 +255,14 @@ final class Catalog {
         return obj("flights",views);
     }
 
+    JsonObject editDetails(JsonObject request) {
+        var state=database.read();
+        var original=flight(state,text(request,"flightId",80));
+        var editable=summary(state,original,true);
+        editable.add("segmentFares",original.get("segmentFares"));
+        return obj("flight",editable);
+    }
+
     JsonObject create(JsonObject request) {
         var result=obj("flightId","FL-"+token(6),"flightNumber",text(request,"flightNumber",12),"airline",text(request,"airline",3),
             "operatingDate",text(request,"operatingDate",10),"status","SCHEDULED","legs",array(request,"legs",12),
@@ -337,9 +345,9 @@ final class Catalog {
                 var eventStatus=time(departure).isAfter(time(str(flight,"departTime")))?"DELAYED":str(updated,"status");
                 flight.addProperty("departTime",departure);
                 flight.addProperty("arriveTime",arrival);
-                change=event(booking,id,obj("status",eventStatus,"departTime",departure));
+                change=Notifications.flightChange(id,obj("status",eventStatus,"departTime",departure));
             }
-            if(change!=null) items(state,"events").add(change);
+            if(change!=null) Notifications.store(state,str(booking,"userId"),change);
         }
     }
 
@@ -347,14 +355,8 @@ final class Catalog {
         for(var row:entries(state,"bookings")) {
             var booking=child(row,"booking");
             if(!str(booking,"status").equals("CANCELLED")&&rows(booking,"flights").stream().anyMatch(f->id.equals(str(f,"flightId"))))
-                items(state,"events").add(event(booking,id,detail));
+                Notifications.store(state,str(booking,"userId"),Notifications.flightChange(id,detail));
         }
     }
 
-    private static JsonObject event(JsonObject booking,String id,JsonObject detail) {
-        var payload=detail.deepCopy();
-        obj("event","FLIGHT_CHANGED","flightId",id)
-            .entrySet().forEach(entry->payload.add(entry.getKey(),entry.getValue()));
-        return obj("userId",booking.get("userId"),"payload",payload);
-    }
 }

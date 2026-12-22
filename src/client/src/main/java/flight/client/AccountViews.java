@@ -13,7 +13,7 @@ import java.util.function.Function;
 import static flight.client.Jsons.*;
 
 final class AccountViews {
-    private static final String[] EVENTS = {"Flight ID", "Status", "Departure", "Reason"};
+    private static final String[] EVENTS = {"Title", "Message", "Time"};
     private static final String[] COUPONS = {"Flight", "Airline", "Route", "Class", "Status"};
     final JPanel bookings;
     final JPanel tickets;
@@ -42,7 +42,10 @@ final class AccountViews {
             Ui.button("Print ticket", () -> withTicket(this::print)));
         balance.setFont(Ui.FONT.deriveFont(Font.BOLD, 20f));
         wallet = history.build(Ui.row(Ui.title("Wallet"), balance));
-        notifications = Ui.page(Ui.row(Ui.title("Flight notifications")), new JScrollPane(eventTable), null);
+        var openNotification = Ui.button("Read notification", this::readNotification);
+        openNotification.setEnabled(false);
+        eventTable.getSelectionModel().addListSelectionListener(event -> openNotification.setEnabled(eventTable.getSelectedRow() >= 0));
+        notifications = Ui.page(Ui.row(Ui.title("Notifications")), new JScrollPane(eventTable), Ui.row(openNotification));
     }
 
     void refreshSelected(Component tab) {
@@ -59,8 +62,25 @@ final class AccountViews {
 
     void addNotification(JsonObject event) {
         var model = (javax.swing.table.DefaultTableModel) eventTable.getModel();
-        model.insertRow(0, new Object[]{str(event, "flightId"), str(event, "status"),
-            str(event, "departTime"), str(event, "reason")});
+        String title = str(event, "title");
+        String message = str(event, "message");
+        if (title.isBlank()) title = str(event, "event").replace('_', ' ');
+        if (title.isBlank()) title = "Notification";
+        if (message.isBlank() && event.has("flightId")) {
+            message = String.join(" · ", List.of("flightId", "status", "departTime", "reason").stream()
+                .map(field -> str(event, field)).filter(value -> !value.isBlank()).toList());
+        }
+        model.insertRow(0, new Object[]{title, message, str(event, "createdAt")});
+    }
+
+    private void readNotification() {
+        int row = eventTable.getSelectedRow();
+        if (row < 0) return;
+        var body = new JTextArea(eventTable.getValueAt(row, 1).toString(), 5, 42);
+        body.setEditable(false);
+        body.setLineWrap(true);
+        body.setWrapStyleWord(true);
+        Ui.show(window.frame, eventTable.getValueAt(row, 0).toString(), new JScrollPane(body));
     }
 
     private void showBooking() {

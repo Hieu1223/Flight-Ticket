@@ -150,13 +150,16 @@ final class Session {
         if(!ended.isEmpty()||user==null||generation!=eventGeneration) return false;
         if(index<cursor) return true;
         if(user.id().equals(str(event,"userId"))) {
-            if(replay.stream().filter(Outgoing::event).count()>=EVENT_LIMIT) return false;
-            var payload=child(event,"payload").deepCopy();
-            if(str(payload,"changeType").equals("FLIGHT_DELAYED")) payload.addProperty("status","DELAYED");
-            for(var field:List.of("orderId","ownerCode","changeType")) payload.remove(field);
-            enqueue(null,payload,true);
+            var payload=Notifications.forDelivery(child(event,"payload"));
+            if(!enqueueNotification(payload)) return false;
         }
         cursor=index+1;
+        return true;
+    }
+
+    synchronized boolean enqueueNotification(JsonObject notification) {
+        if(!ended.isEmpty()||replay.stream().filter(Outgoing::event).count()>=EVENT_LIMIT) return false;
+        enqueue(null,notification,true);
         return true;
     }
 

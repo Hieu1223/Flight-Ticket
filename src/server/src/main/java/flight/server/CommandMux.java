@@ -52,6 +52,10 @@ final class CommandMux {
                 if(!user.admin()) throw error(403,"E_FORBIDDEN");
                 yield catalog.listFlights(request);
             }
+            case "GET_ADMIN_FLIGHT" -> {
+                if(!user.admin()) throw error(403,"E_FORBIDDEN");
+                yield catalog.editDetails(request);
+            }
             case "RESERVE_BOOKING" -> bookings.reserve(request,user);
             case "GET_BOOKING" -> bookings.get(request,user);
             case "LIST_BOOKINGS" -> bookings.list(request,user);

@@ -1,12 +1,12 @@
 package flight.client;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import javax.swing.*;
 import java.awt.*;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,302 +14,381 @@ import java.util.List;
 import static flight.client.Jsons.*;
 
 final class FlightSearch {
-    private static final String[] COLUMNS = {"Flight", "Airline", "Route", "Departure", "Arrival", "Class", "Per passenger", "Seats"};
+    private static final String[] COLUMNS = {"Airline", "Flight", "Time"};
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/uuuu");
     private static final int PAGE_SIZE = 8;
+
     final JPanel page;
     private final FlightWindow window;
-    private final JTextField origin = Ui.text("", 5);
-    private final JTextField destination = Ui.text("", 5);
-    private final JComboBox<String> mode = new JComboBox<>(new String[]{"One-way", "Return"});
-    private final DateField outboundDate = new DateField("", 10);
-    private final DateField returnDate = new DateField("", 10);
-    private final JPanel returnDateField = Ui.field("Return date", returnDate);
-    private final JTextField airline = Ui.text("", 6);
+    private final JComboBox<Airport> origin = new JComboBox<>();
+    private final JComboBox<Airport> destination = new JComboBox<>();
+    private final DateField outboundDate = new DateField(LocalDate.now().toString(), 10);
+    private final JSpinner passengers = new JSpinner(new SpinnerNumberModel(1, 1, 6, 1));
+    private final JRadioButton oneWay = new JRadioButton("One-way", true);
+    private final JRadioButton returnTrip = new JRadioButton("Return");
     private final JTable flights = Ui.table(COLUMNS);
-    private final DefaultListModel<String> tripRows = new DefaultListModel<>();
-    private final JList<String> trip = new JList<>(tripRows);
-    private final JLabel tripTitle = Ui.title("Selected flights");
-    private final JLabel resultsTitle = Ui.title("Outbound flights");
-    private final JButton select = Ui.button("Select outbound", this::selectFlight);
-    private final JButton searchReturn = Ui.button("Search return", this::searchReturn);
-    private final JButton reserve = Ui.button("Continue to booking", this::checkout);
-    private final JButton remove = Ui.button("Remove", this::removeSelected);
+    private final JComboBox<Fare> cabin = new JComboBox<>();
+    private final JLabel tripTitle = Ui.title("Your selection");
+    private final JLabel resultsTitle = new JLabel("Results");
+    private final JButton showDetails = Ui.button("View details", this::showFlight);
+    private final JButton select = Ui.button("Select", this::selectCurrentFare);
+    private final JButton continueBooking = Ui.button("Continue", this::checkout);
     private final JButton previous = Ui.button("Previous", this::previousPage);
+    private final JButton compare = Ui.button("Compare", this::compareFlights);
     private final JButton next = Ui.button("Next", this::nextPage);
+    private final JToggleButton outboundSlot = new JToggleButton("Outbound", true);
+    private final JToggleButton returnSlot = new JToggleButton("Return");
+    private final JPanel outboundCard = new JPanel(new BorderLayout(0, 8));
+    private final JPanel returnCard = new JPanel(new BorderLayout(0, 8));
     private final ArrayDeque<Integer> offsets = new ArrayDeque<>();
-    private final List<Fare> selected = new ArrayList<>();
-    private List<Fare> results = List.of();
+    private List<JsonObject> results = List.of();
     private JsonObject filter;
+    private Fare outbound;
+    private Fare returning;
+    private JsonObject exchange;
     private int offset;
     private int pageFlights;
-    private JsonObject exchange;
-    private boolean returnResults;
     private long searchVersion;
 
     FlightSearch(FlightWindow window) {
         this.window = window;
+        origin.setPrototypeDisplayValue(new Airport("SGN", "Ho Chi Minh City"));
+        destination.setPrototypeDisplayValue(new Airport("SGN", "Ho Chi Minh City"));
+        var trip = new ButtonGroup();
+        trip.add(oneWay);
+        trip.add(returnTrip);
+        oneWay.addActionListener(event -> changeTripType());
+        returnTrip.addActionListener(event -> changeTripType());
+        passengers.addChangeListener(event -> updateButtons());
         flights.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
-        flights.getSelectionModel().addListSelectionListener(event -> updateButtons());
-        trip.setVisibleRowCount(2);
-        trip.setFont(Ui.FONT);
-        trip.getSelectionModel().addListSelectionListener(event -> updateButtons());
-
-        var submit = Ui.button("Search flights", this::search);
-        submit.setForeground(Ui.BLUE);
-        var controls = Ui.stack(
-            Ui.row(Ui.field("Trip", mode), Ui.field("From", origin), Ui.field("To", destination),
-                Ui.button("Swap airports", this::swapAirports),
-                Ui.field("Outbound date", outboundDate), returnDateField, Ui.field("Airline", airline)),
-            Ui.row(submit, searchReturn, Ui.button("Airports", this::airports)));
-        origin.addActionListener(event -> search());
-        destination.addActionListener(event -> search());
+        flights.getSelectionModel().addListSelectionListener(event -> {
+            if (!event.getValueIsAdjusting()) showCabins();
+        });
+        cabin.addActionListener(event -> updateButtons());
         outboundDate.addActionListener(event -> search());
-        returnDate.addActionListener(event -> {
-            if (selected.isEmpty()) search();
-            else searchReturn();
-        });
-        airline.addActionListener(event -> search());
-        mode.addActionListener(event -> {
-            clearSelection();
-            updateButtons();
-        });
+        var slots = new ButtonGroup();
+        slots.add(outboundSlot);
+        slots.add(returnSlot);
+        outboundSlot.addActionListener(event -> renderSelection());
+        returnSlot.addActionListener(event -> renderSelection());
 
-        var actions = Ui.row(Ui.button("Flight details", this::showFlight), Ui.button("Compare", this::compare),
-            select, previous, next);
-        var overview = new JPanel(new BorderLayout(0, 5));
-        overview.setOpaque(false);
-        overview.add(Ui.row(resultsTitle), BorderLayout.NORTH);
-        overview.add(Ui.tableScroll(flights, 310), BorderLayout.CENTER);
-        overview.add(actions, BorderLayout.SOUTH);
+        var searchFields = Ui.form("From", origin, "To", destination, "Date", outboundDate, "Passengers", passengers);
+        var controls = Ui.stack(Ui.title("Search flights"), Ui.row(new JLabel("Trip"), oneWay, returnTrip),
+            searchFields, Ui.row(Ui.button("Search", this::search), Ui.button("Swap airports", this::swapAirports)));
 
-        var tripPanel = new JPanel(new BorderLayout(0, 5));
-        tripPanel.setOpaque(false);
-        tripPanel.add(tripTitle, BorderLayout.NORTH);
-        tripPanel.add(new JScrollPane(trip), BorderLayout.CENTER);
-        tripPanel.add(Ui.row(remove, Ui.button("Clear", this::clearTrip), reserve), BorderLayout.SOUTH);
-        page = Ui.page(controls, overview, tripPanel);
+        var table = new JPanel(new BorderLayout(0, 5));
+        table.setOpaque(false);
+        table.add(resultsTitle, BorderLayout.NORTH);
+        var flightScroll = new JScrollPane(flights);
+        flightScroll.setPreferredSize(new Dimension(465, 255));
+        table.add(flightScroll, BorderLayout.CENTER);
+        table.add(Ui.stack(Ui.row(Ui.field("Cabin and fare", cabin)), Ui.row(showDetails, select, compare), Ui.row(previous, next)),
+            BorderLayout.SOUTH);
+
+        var selection = Ui.stack(outboundCard, Box.createVerticalStrut(10), returnCard);
+        var selectionArea = new JPanel(new BorderLayout());
+        selectionArea.setOpaque(false);
+        selectionArea.add(selection, BorderLayout.NORTH);
+        var left = Ui.page(controls, table, null);
+        var right = Ui.page(tripTitle, selectionArea, trailingActions(continueBooking));
+        left.setMinimumSize(new Dimension(460, 0));
+        right.setMinimumSize(new Dimension(320, 0));
+        var split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, right);
+        split.setContinuousLayout(true);
+        split.setResizeWeight(.56);
+        split.setDividerLocation(560);
+        split.setBorder(null);
+        page = new JPanel(new BorderLayout());
+        page.add(split);
+        renderSelection();
         updateButtons();
     }
 
-    private boolean isReturn() {
-        return mode.getSelectedIndex() == 1;
+    void loadAirports() {
+        if (origin.getItemCount() > 0) return;
+        window.submit(() -> {
+            var airports = new ArrayList<Airport>();
+            for (int offset = 0;;) {
+                var page = rows(window.call("LIST_AIRPORTS", obj("offset", offset, "limit", 20)), "airports");
+                if (page.isEmpty()) return airports;
+                for (var row : page) airports.add(new Airport(str(row, "iataCode"), str(row, "city")));
+                offset += page.size();
+            }
+        }, airports -> {
+            for (var airport : airports) {
+                origin.addItem(airport);
+                destination.addItem(airport);
+            }
+            airports.stream().filter(airport -> "HAN".equals(airport.code())).findFirst().ifPresent(origin::setSelectedItem);
+            airports.stream().filter(airport -> "SGN".equals(airport.code())).findFirst().ifPresent(destination::setSelectedItem);
+        });
     }
+
+    private boolean isReturn() { return returnTrip.isSelected(); }
+
+    private int passengerCount() { return (int) passengers.getValue(); }
 
     private void swapAirports() {
-        String from = origin.getText();
-        origin.setText(destination.getText());
-        destination.setText(from);
-        clearTrip();
+        var from = origin.getSelectedItem();
+        origin.setSelectedItem(destination.getSelectedItem());
+        destination.setSelectedItem(from);
+
     }
 
-    private void updateButtons() {
-        reserve.setEnabled(selected.size() == (isReturn() ? 2 : 1));
-        remove.setEnabled(trip.getSelectedIndex() >= 0);
-        previous.setEnabled(!offsets.isEmpty());
-        next.setEnabled(pageFlights == PAGE_SIZE);
-        returnDateField.setVisible(isReturn());
-        searchReturn.setVisible(isReturn());
-        searchReturn.setEnabled(!selected.isEmpty());
-        select.setEnabled(flights.getSelectedRowCount() == 1);
-        select.setText(returnResults ? "Select return" : "Select outbound");
-        resultsTitle.setText(returnResults ? "Return flights" : "Outbound flights");
+    private void changeTripType() {
+        if (!isReturn()) outboundSlot.setSelected(true);
+        renderSelection();
     }
 
     void exchange(JsonObject ticket) {
         clearTrip();
         exchange = ticket;
-        mode.setSelectedIndex(0);
+        passengers.setValue(1);
+        passengers.setEnabled(false);
+        returnTrip.setEnabled(false);
         tripTitle.setText("Change ticket " + str(ticket, "ticketNumber"));
+        loadAirports();
     }
 
     void clearTrip() {
-        clearSelection();
         exchange = null;
-        tripTitle.setText("Selected flights");
-    }
-
-    private void clearSelection() {
-        selected.clear();
-        tripRows.clear();
-        ++searchVersion;
-        returnResults = false;
+        outbound = null;
+        returning = null;
+        oneWay.setSelected(true);
+        passengers.setValue(1);
+        passengers.setEnabled(true);
+        returnTrip.setEnabled(true);
+        outboundSlot.setSelected(true);
+        tripTitle.setText("Your selection");
         invalidateResults();
+        renderSelection();
     }
 
     private void search() {
-        var request = obj("origin", upper(origin.getText()), "destination", upper(destination.getText()));
-        if (str(request, "origin").length() != 3 || str(request, "destination").length() != 3) {
-            window.status("Select an origin and destination");
+        if (window.isBusy() || !commitPassengers()) return;
+        if (origin.getItemCount() == 0) {
+            loadAirports();
+            return;
+        }
+        var from = (Airport) origin.getSelectedItem();
+        var to = (Airport) destination.getSelectedItem();
+        if (from == null || to == null || from.equals(to)) {
+            window.status("Choose two different airports");
             return;
         }
         try {
-            var outbound = date(outboundDate);
-            if (outbound != null) request.addProperty("departDate", outbound.toString());
-            if (isReturn()) {
-                var back = date(returnDate);
-                if (outbound != null && back != null && back.isBefore(outbound)) {
-                    window.status("Return date precedes the outbound date");
-                    return;
-                }
-            }
+            var date = LocalDate.parse(outboundDate.getText().strip());
+            invalidateResults();
+            load(obj("origin", from.code(), "destination", to.code(), "departDate", date.toString()), 0, () -> {});
         } catch (java.time.DateTimeException error) {
-            window.status("Invalid departure date");
-            return;
+            window.status("Enter a valid outbound date");
         }
-        if (!airline.getText().isBlank()) request.addProperty("airline", upper(airline.getText()));
-        clearSelection();
-        load(request, 0, false, () -> {});
-    }
-
-    private static LocalDate date(DateField input) {
-        String value = input.getText().strip();
-        return value.isEmpty() ? null : LocalDate.parse(value);
-    }
-
-    private void searchReturn() {
-        if (!isReturn() || selected.isEmpty()) return;
-        var outbound = selected.get(0).preview();
-        var request = obj("origin", str(outbound, "destination"), "destination", str(outbound, "origin"));
-        try {
-            LocalDate arrival = OffsetDateTime.parse(str(outbound, "arriveTime")).toLocalDate();
-            LocalDate back = date(returnDate);
-            if (back == null) {
-                back = arrival;
-                returnDate.setText(back.toString());
-            }
-            if (back.isBefore(arrival)) {
-                window.status("Return date precedes outbound arrival");
-                return;
-            }
-            request.addProperty("departDate", back.toString());
-        } catch (java.time.DateTimeException error) {
-            window.status("Invalid return date");
-            return;
-        }
-        if (!airline.getText().isBlank()) request.addProperty("airline", upper(airline.getText()));
-        load(request, 0, true, offsets::clear);
     }
 
     private void previousPage() {
-        if (!offsets.isEmpty()) load(filter, offsets.peek(), returnResults, offsets::pop);
+        if (filter != null && !offsets.isEmpty()) load(filter, offsets.peek(), offsets::pop);
     }
 
     private void nextPage() {
-        if (pageFlights == 0) return;
+        if (filter == null || pageFlights == 0) return;
         int preceding = offset;
-        load(filter, offset + pageFlights, returnResults, () -> offsets.push(preceding));
+        load(filter, offset + pageFlights, () -> offsets.push(preceding));
     }
 
-    private void load(JsonObject criteria, int start, boolean returning, Runnable navigation) {
+    private void load(JsonObject criteria, int start, Runnable navigation) {
+        if (window.isBusy()) return;
         var request = obj("filter", criteria, "offset", start, "limit", PAGE_SIZE);
         long version = searchVersion;
-        var outbound = returning ? selected.get(0).preview() : null;
         window.submit(() -> window.call("SEARCH_FLIGHTS", request), reply -> {
             if (version != searchVersion) return;
-            results = fares(reply).stream().filter(fare -> outbound == null || connects(outbound, fare.preview())).toList();
+            var page = rows(reply, "flights");
+            results = page;
             filter = criteria;
             offset = start;
-            returnResults = returning;
-            pageFlights = rows(reply, "flights").size();
+            pageFlights = page.size();
             navigation.run();
-            Ui.model(flights, COLUMNS, results.stream().map(Fare::tableRow).toList());
-            if (results.isEmpty()) window.status("No flights found");
-            updateButtons();
+            flights.clearSelection();
+            Ui.model(flights, COLUMNS, results.stream().map(flight -> new Object[]{
+                FlightDetails.airlineName(str(flight, "airline")), str(flight, "flightNumber"), clock(flight, "departTime")
+            }).toList());
+            if (!results.isEmpty()) flights.setRowSelectionInterval(0, 0);
+            else window.status("No flights found on this page");
+            showCabins();
         });
     }
 
-    private static boolean connects(JsonObject outbound, JsonObject returning) {
-        return str(outbound,"destination").equals(str(returning,"origin"))
-            && str(outbound,"origin").equals(str(returning,"destination"))
-            && OffsetDateTime.parse(str(returning,"departTime")).isAfter(OffsetDateTime.parse(str(outbound,"arriveTime")));
-    }
-
-    static List<Fare> fares(JsonObject response) {
-        return rows(response, "flights").stream()
-            .flatMap(flight -> rows(flight, "classes").stream().map(cabin -> new Fare(flight, cabin)))
-            .toList();
-    }
-
     private void invalidateResults() {
+        ++searchVersion;
         results = List.of();
         filter = null;
         pageFlights = 0;
         offsets.clear();
+        flights.clearSelection();
         Ui.model(flights, COLUMNS, List.of());
-        updateButtons();
+        showCabins();
     }
 
-    private void selectFlight() {
-        int row = flights.getSelectedRow();
-        if (row < 0 || flights.getSelectedRowCount() != 1) {
-            window.status("Select one flight");
-            return;
-        }
-        Fare fare = results.get(flights.convertRowIndexToModel(row));
-        if (fare.available() == 0) {
-            window.status("No seats available");
-            return;
-        }
-        if (returnResults) {
-            if (selected.isEmpty() || !connects(selected.get(0).preview(), fare.preview())) {
-                window.status("Return flight must depart after outbound arrival");
-                return;
+    private void showCabins() {
+        int selected = flights.getSelectedRow();
+        var items = new DefaultComboBoxModel<Fare>();
+        if (flights.getSelectedRowCount() == 1 && flights.convertRowIndexToModel(selected) < results.size()) {
+            var flight = results.get(flights.convertRowIndexToModel(selected));
+            for (var offer : rows(flight, "classes")) items.addElement(new Fare(flight, offer));
+            for (int i = 0; i < items.getSize(); i++) {
+                if (items.getElementAt(i).available() >= passengerCount()) {
+                    items.setSelectedItem(items.getElementAt(i));
+                    break;
+                }
             }
-            if (selected.size() == 2) selected.set(1, fare);
-            else selected.add(fare);
-        } else {
-            selected.clear();
-            selected.add(fare);
         }
-        showTrip();
-        if (!returnResults && isReturn()) searchReturn();
-    }
-
-    private void showTrip() {
-        tripRows.clear();
-        for (int i = 0; i < selected.size(); ++i)
-            tripRows.addElement((i == 0 ? "Outbound  ·  " : "Return  ·  ") + selected.get(i).label());
+        cabin.setModel(items);
         updateButtons();
     }
 
-    private void removeSelected() {
-        int index = trip.getSelectedIndex();
-        if (index < 0) return;
-        if (index == 0) clearSelection();
-        else {
-            selected.remove(index);
-            showTrip();
+    private void updateButtons() {
+        var fare = (Fare) cabin.getSelectedItem();
+        select.setEnabled(fare != null && fare.available() >= passengerCount());
+        showDetails.setEnabled(flights.getSelectedRowCount() == 1);
+        compare.setEnabled(flights.getSelectedRowCount() == 2);
+        cabin.setEnabled(cabin.getItemCount() > 0);
+        continueBooking.setEnabled(outbound != null && outbound.available() >= passengerCount()
+            && (!isReturn() || compatibleReturn() && returning.available() >= passengerCount()));
+        previous.setEnabled(!offsets.isEmpty());
+        next.setEnabled(pageFlights == PAGE_SIZE);
+    }
+
+    private boolean compatibleReturn() {
+        return outbound != null && returning != null && connects(outbound.preview(), returning.preview());
+    }
+
+    private void selectFare(Fare fare) {
+        if (fare == null) return;
+        if (fare.available() < passengerCount()) {
+            window.status("Not enough seats for the selected passengers");
+            return;
         }
+        boolean returnLeg = isReturn() && returnSlot.isSelected();
+        if (returnLeg) returning = fare;
+        else outbound = fare;
+        renderSelection();
+        if (isReturn() && outbound != null && returning != null && !compatibleReturn()) {
+            window.status("Choose a return flight on the reverse route departing after the outbound arrives");
+        } else window.status(returnLeg ? "Return selected" : "Outbound selected");
+    }
+
+    private void selectCurrentFare() { selectFare((Fare) cabin.getSelectedItem()); }
+
+    private void renderSelection() {
+        fillCard(outboundCard, outboundSlot, outbound, false);
+        fillCard(returnCard, returnSlot, returning, true);
+        returnCard.setVisible(isReturn());
+        updateButtons();
+        page.revalidate();
+        page.repaint();
+    }
+
+    private void fillCard(JPanel card, JToggleButton slot, Fare fare, boolean returnLeg) {
+        card.removeAll();
+        boolean active = slot.isSelected();
+        slot.setText((returnLeg ? "Return" : "Outbound") + (active ? " · Selecting" : ""));
+        slot.setFont(Ui.FONT.deriveFont(active ? Font.BOLD : Font.PLAIN));
+        card.setOpaque(true);
+        card.setBackground(active ? new Color(230, 242, 255) : Color.WHITE);
+        card.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(active ? Ui.BLUE : new Color(206, 215, 226), 2),
+            BorderFactory.createEmptyBorder(10, 12, 10, 12)));
+        var header = new JPanel(new BorderLayout(10, 0));
+        header.setOpaque(false);
+        header.add(slot, BorderLayout.WEST);
+        card.add(header, BorderLayout.NORTH);
+        if (fare == null) {
+            card.add(new JLabel("No flight selected"), BorderLayout.CENTER);
+        } else {
+            var flight = fare.preview();
+            var departure = OffsetDateTime.parse(str(flight, "departTime"));
+            var arrival = OffsetDateTime.parse(str(flight, "arriveTime"));
+            var date = new JLabel(DAY.format(departure), SwingConstants.RIGHT);
+            date.setForeground(Ui.INK);
+            header.add(date, BorderLayout.EAST);
+            var airline = new JLabel(FlightDetails.airlineName(str(flight, "airline"))
+                + " · " + str(flight, "flightNumber"));
+            airline.setFont(Ui.FONT.deriveFont(Font.BOLD));
+            String arrivalDay = arrival.toLocalDate().equals(departure.toLocalDate()) ? "" : " (" + DAY.format(arrival) + ")";
+            var route = new JLabel(str(flight, "origin") + " " + CLOCK.format(departure)
+                + " → " + str(flight, "destination") + " " + CLOCK.format(arrival) + arrivalDay);
+            card.add(Ui.stack(airline, Box.createVerticalStrut(3), route, Box.createVerticalStrut(3),
+                new JLabel(fare.toString())), BorderLayout.CENTER);
+            card.add(trailingActions(Ui.button("Details", () -> showDetails(flight, fare, null)),
+                Ui.button("Remove", () -> remove(returnLeg))), BorderLayout.SOUTH);
+        }
+        enableCardSelection(card, slot);
+    }
+
+    private static JPanel trailingActions(Component... actions) {
+        var row = new JPanel(new FlowLayout(FlowLayout.TRAILING, 6, 0));
+        row.setOpaque(false);
+        for (var action : actions) row.add(action);
+        return row;
+    }
+
+    private void enableCardSelection(Component component, JToggleButton slot) {
+        if (component instanceof AbstractButton) return;
+        if (component == outboundCard || component == returnCard) {
+            for (var listener : component.getMouseListeners()) {
+                if (listener instanceof SlotClick) component.removeMouseListener(listener);
+            }
+        }
+        component.addMouseListener(new SlotClick(slot));
+        if (component instanceof Container container) {
+            for (var child : container.getComponents()) enableCardSelection(child, slot);
+        }
+    }
+
+    private static final class SlotClick extends java.awt.event.MouseAdapter {
+        private final JToggleButton slot;
+
+        SlotClick(JToggleButton slot) { this.slot = slot; }
+
+        @Override public void mousePressed(java.awt.event.MouseEvent event) {
+            if (!slot.isSelected() && SwingUtilities.isLeftMouseButton(event)) slot.doClick();
+        }
+    }
+
+    private void remove(boolean returnLeg) {
+        if (returnLeg) returning = null;
+        else outbound = null;
+        renderSelection();
     }
 
     private void showFlight() {
         int index = flights.getSelectedRow();
         if (index < 0) return;
-        var offer = results.get(flights.convertRowIndexToModel(index));
-        window.submit(() -> details(List.of(offer)).get(0), flight -> FlightDetails.show(window.frame, flight));
+        var flight = results.get(flights.convertRowIndexToModel(index));
+        var fare = (Fare) cabin.getSelectedItem();
+        long version = searchVersion;
+        Runnable choose = fare == null || fare.available() < passengerCount() ? null : () -> {
+            if (version == searchVersion) selectFare(fare);
+        };
+        showDetails(flight, fare, choose);
     }
 
-    private void compare() {
-        int[] indices = flights.getSelectedRows();
-        if (indices.length != 2) {
-            window.status("Select two flights");
-            return;
-        }
-        Fare first = results.get(flights.convertRowIndexToModel(indices[0]));
-        Fare second = results.get(flights.convertRowIndexToModel(indices[1]));
-        if (first.id().equals(second.id())) {
-            window.status("Select two different flights");
-            return;
-        }
+    private void compareFlights() {
+        int[] selected = flights.getSelectedRows();
+        if (selected.length != 2 || filter == null) return;
+        var first = results.get(flights.convertRowIndexToModel(selected[0]));
+        var second = results.get(flights.convertRowIndexToModel(selected[1]));
         var criteria = filter;
         window.submit(() -> {
-            var full = details(List.of(first, second));
-            var benchmarks = new ArrayList<JsonObject>();
-            for (String mode : List.of("MIN", "AVERAGE", "MAX"))
-                benchmarks.add(window.call("GET_FLIGHT_STATS", obj("filter", criteria, "sampling", mode)));
-            return comparison(full.get(0), full.get(1), benchmarks);
+            var a = detail(str(first, "flightId"));
+            var b = detail(str(second, "flightId"));
+            var statistics = new ArrayList<JsonObject>();
+            for (String sampling : List.of("MIN", "AVERAGE", "MAX")) {
+                statistics.add(window.call("GET_FLIGHT_STATS", obj("filter", criteria, "sampling", sampling)));
+            }
+            return comparison(a, b, statistics);
         }, rows -> {
-            String[] columns = {"Metric", str(first.preview(), "flightNumber"), str(second.preview(), "flightNumber"),
+            String[] columns = {"Metric", str(first, "flightNumber"), str(second, "flightNumber"),
                 "Minimum", "Average", "Maximum"};
             var table = Ui.table(columns);
             Ui.model(table, columns, rows);
@@ -356,60 +435,65 @@ final class FlightSearch {
             .findFirst().map(row -> vnd(num(row, "price"))).orElse("");
     }
 
-    private void airports() {
-        window.submit(() -> window.call("LIST_AIRPORTS", obj("offset", 0, "limit", 50)), reply -> {
-            String[] columns = {"Code", "Airport", "City", "Country"};
-            var table = Ui.table(columns);
-            var airports = rows(reply, "airports");
-            Ui.model(table, columns, airports.stream().map(row -> new Object[]{str(row, "iataCode"), str(row, "name"),
-                str(row, "city"), str(row, "country")}).toList());
-            var buttons = Ui.row(Ui.button("Set origin", () -> pickAirport(table, airports, origin)),
-                Ui.button("Set destination", () -> pickAirport(table, airports, destination)));
-            Ui.show(window.frame, "Airports", Ui.page(null, Ui.tableScroll(table, 250), buttons));
-        });
+    private void showDetails(JsonObject flight, Fare fare, Runnable choose) {
+        window.submit(() -> detail(str(flight, "flightId")), full -> FlightDetails.showSearch(window.frame, full,
+            airportName(str(full, "origin")), airportName(str(full, "destination")),
+            fare == null ? "" : fare.toString(), choose));
     }
 
-    private static void pickAirport(JTable table, List<JsonObject> airports, JTextField field) {
-        int selected = table.getSelectedRow();
-        if (selected < 0) return;
-        field.setText(str(airports.get(table.convertRowIndexToModel(selected)), "iataCode"));
-        SwingUtilities.getWindowAncestor(table).dispose();
+    private String airportName(String code) {
+        for (int i = 0; i < origin.getItemCount(); i++) {
+            var airport = origin.getItemAt(i);
+            if (airport.code().equals(code)) return airport.toString();
+        }
+        return code;
     }
 
-    private List<JsonObject> details(List<Fare> selections) throws Exception {
-        var ids = new JsonArray();
-        for (var selection : selections) ids.add(selection.id());
-        List<JsonObject> result = new ArrayList<>();
-        for (var id : ids)
-            result.addAll(rows(window.call("GET_FLIGHT", obj("flightIds", arr(id))), "flights"));
-        return result;
+    private JsonObject detail(String id) throws Exception {
+        return rows(window.call("GET_FLIGHT", obj("flightIds", arr(id))), "flights").getFirst();
     }
 
     private void checkout() {
-        if (!window.signedIn()) {
-            window.status("Sign in required");
+        if (!commitPassengers() || outbound == null || isReturn() && !compatibleReturn()) return;
+        var selected = isReturn() ? List.of(outbound, returning) : List.of(outbound);
+        int travelers = passengerCount();
+        if (selected.stream().anyMatch(fare -> fare.available() < travelers)) {
+            window.status("Not enough seats for the selected passengers");
             return;
         }
-        var copy = List.copyOf(selected);
         var original = exchange;
-        if (copy.size() != (isReturn() ? 2 : 1)) return;
-        int count = 1;
-        if (original == null) {
-            int seats = (int) copy.stream().mapToLong(Fare::available).min().orElse(0);
-            if (seats == 0) {
-                window.status("No seats available");
-                return;
-            }
-            var passengers = new JSpinner(new SpinnerNumberModel(1, 1, Math.min(6, seats), 1));
-            if (!Ui.confirm(window.frame, "Passengers", Ui.form("Passenger count", passengers), "Continue")) return;
-            count = ((Number) passengers.getValue()).intValue();
+        window.submit(() -> {
+            var details = new ArrayList<JsonObject>();
+            for (var fare : selected) details.add(detail(fare.id()));
+            return new Checkout(window, selected, details, original, travelers, num(window.call("GET_BALANCE"), "balance"));
+        }, checkout -> checkout.show(() -> {
+            clearTrip();
+            window.showTickets();
+        }));
+    }
+
+    private boolean commitPassengers() {
+        try {
+            passengers.commitEdit();
+            return true;
+        } catch (java.text.ParseException error) {
+            window.status("Enter a passenger count from 1 to 6");
+            return false;
         }
-        int travelers = count;
-        window.submit(() -> new Checkout(window, copy, details(copy), original, travelers,
-            num(window.call("GET_BALANCE"), "balance")), checkout -> checkout.show(() -> {
-                clearTrip();
-                window.showTickets();
-            }));
+    }
+
+    static boolean connects(JsonObject outbound, JsonObject returning) {
+        return str(outbound, "destination").equals(str(returning, "origin"))
+            && str(outbound, "origin").equals(str(returning, "destination"))
+            && OffsetDateTime.parse(str(returning, "departTime")).isAfter(OffsetDateTime.parse(str(outbound, "arriveTime")));
+    }
+
+    private static String clock(JsonObject flight, String field) {
+        return CLOCK.format(OffsetDateTime.parse(str(flight, field)));
+    }
+
+    private record Airport(String code, String city) {
+        @Override public String toString() { return city + " (" + code + ")"; }
     }
 
     record Fare(JsonObject preview, JsonObject cabinDetail) {
@@ -417,11 +501,8 @@ final class FlightSearch {
         String cabin() { return str(cabinDetail, "classType"); }
         long unitFare() { return num(cabinDetail, "price"); }
         long available() { return num(cabinDetail, "seatCount"); }
-        String label() { return str(preview, "flightNumber") + "  ·  " + route(preview) + "  ·  "
-            + str(preview, "departTime") + "  ·  " + cabin(); }
-        Object[] tableRow() {
-            return new Object[]{str(preview, "flightNumber"), str(preview, "airline"), route(preview),
-                str(preview, "departTime"), str(preview, "arriveTime"), cabin(), vnd(unitFare()), available()};
-        }
+        String label() { return str(preview, "flightNumber") + " · " + route(preview) + " · "
+            + str(preview, "departTime") + " · " + cabin(); }
+        @Override public String toString() { return cabin() + " · " + vnd(unitFare()) + " · " + available() + " seats"; }
     }
 }

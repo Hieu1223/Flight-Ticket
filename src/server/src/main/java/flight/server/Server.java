@@ -52,6 +52,16 @@ final class Server implements AutoCloseable {
 
     String address() { return listener.getInetAddress().getHostAddress()+":"+listener.getLocalPort(); }
 
+    record DebugBroadcast(int queued,int sessions) {}
+
+    DebugBroadcast broadcastDebugNotification(String message) {
+        var notification=Notifications.message("DEBUG_NOTIFICATION","Debug notification",message);
+        var recipients=sessions.active();
+        int queued=0;
+        for(var session:recipients) if(session.enqueueNotification(notification)) ++queued;
+        return new DebugBroadcast(queued,recipients.size());
+    }
+
     void serve() throws IOException {
         workers.prestartAllCoreThreads();
         dispatcher.start();

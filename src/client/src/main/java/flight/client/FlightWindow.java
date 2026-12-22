@@ -42,7 +42,10 @@ final class FlightWindow {
         search = new FlightSearch(this);
         views = new AccountViews(this);
         admin = new FlightAdministration(this);
-        connection.onEvent(event -> SwingUtilities.invokeLater(() -> views.addNotification(event)));
+        connection.onEvent(event -> SwingUtilities.invokeLater(() -> {
+            views.addNotification(event);
+            if (!signedIn() && "DEBUG_NOTIFICATION".equals(str(event, "event"))) status(str(event, "message"));
+        }));
         connection.onSessionLost(() -> SwingUtilities.invokeLater(() -> {
             setUser("");
             status.setText("Session expired");
@@ -73,11 +76,9 @@ final class FlightWindow {
         login.add(Ui.stack(Ui.title("Login"), Ui.form("Username", loginName, "Password", loginPassword),
             Ui.row(signIn, register, Ui.button("Exit", frame::dispose))));
         loginPassword.addActionListener(event -> login());
-        var adminTabs = new JTabbedPane();
-        adminTabs.addTab("Flights", admin.page);
         screens.add(login, "login");
         screens.add(tabs, "customer");
-        screens.add(adminTabs, "admin");
+        screens.add(admin.page, "admin");
         content.add(screens, BorderLayout.CENTER);
         navigation.show(screens, "login");
         status.setBorder(new EmptyBorder(0, 20, 7, 20));
@@ -99,6 +100,8 @@ final class FlightWindow {
     }
 
     boolean signedIn() { return !username.isEmpty(); }
+
+    boolean isBusy() { return busy; }
 
     JsonObject call(String type) throws Exception { return call(type, obj()); }
 
@@ -238,6 +241,7 @@ final class FlightWindow {
             boolean administrator = reply.has("admin") && reply.get("admin").getAsBoolean();
             navigation.show(screens, administrator ? "admin" : "customer");
             if (administrator) admin.refresh();
+            else search.loadAirports();
         });
     }
 }

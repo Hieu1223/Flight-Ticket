@@ -118,7 +118,21 @@ final class Monitor {
 
     private JPanel sessionsPage() {
         return pane(null,split(JSplitPane.VERTICAL_SPLIT,scroll(sessions.table),
-            pane(sessionInfo,sessionQueue.panel,null),.44),null);
+            pane(sessionInfo,sessionQueue.panel,null),.44),
+            controls(button("Send debug notification",this::sendDebugNotification)));
+    }
+
+    private void sendDebugNotification() {
+        var input=JOptionPane.showInputDialog(frame,"Message for all active sessions","Debug notification",
+            JOptionPane.PLAIN_MESSAGE);
+        if(input==null) return;
+        var message=input.strip();
+        if(message.isEmpty()||message.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>512) {
+            JOptionPane.showMessageDialog(frame,"Enter a message between 1 and 512 UTF-8 bytes.");
+            return;
+        }
+        var result=server.broadcastDebugNotification(message);
+        JOptionPane.showMessageDialog(frame,"Queued for "+result.queued()+" of "+result.sessions()+" active sessions.");
     }
 
     private void refresh() {

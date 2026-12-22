@@ -8,7 +8,7 @@
 - **Flight catalog and search** [LIST_AIRPORTS](#list_airports), [SEARCH_FLIGHTS](#search_flights), [GET_FLIGHT_STATS](#get_flight_stats), [GET_FLIGHT](#get_flight)
 - **Bookings** [RESERVE_BOOKING](#reserve_booking), [GET_BOOKING](#get_booking), [LIST_BOOKINGS](#list_bookings)
 - **Ticketing and balance** [LIST_TICKETS](#list_tickets), [CANCEL_TICKET](#cancel_ticket), [CHANGE_TICKET](#change_ticket), [GET_BALANCE](#get_balance), [GET_TRANSACTION_HISTORY](#get_transaction_history)
-- **Flight administration** [LIST_FLIGHTS](#list_flights), [CREATE_FLIGHT](#create_flight), [UPDATE_FLIGHT](#update_flight), [CANCEL_FLIGHT](#cancel_flight)
+- **Flight administration** [LIST_FLIGHTS](#list_flights), [GET_ADMIN_FLIGHT](#get_admin_flight), [CREATE_FLIGHT](#create_flight), [UPDATE_FLIGHT](#update_flight), [CANCEL_FLIGHT](#cancel_flight)
 
 ## Shared conventions
 
@@ -963,6 +963,10 @@ List charges and refunds by creation time, newest first, with transaction ID as 
 Role: administrator. Lists flights across all statuses, including cancelled and departed flights. Supply an optional `operatingDate` in `YYYY-MM-DD` format to limit the inventory to one date. The reply includes a `flights` array, the applied `offset` and `limit`, and `total` for the selected date or full inventory. Flights are ordered by departure time and then flight ID.
 
 Each flight row includes its ID, flight number, airline, route, operating date, departure and arrival times, and status.
+
+### GET_ADMIN_FLIGHT
+
+Role: administrator. Supply `flightId`. The reply contains the `flight` object with the complete flight legs, segment fares with configured seat counts, baggage options, extra services, and airline note for editing.
 
 ### CREATE_FLIGHT
 
