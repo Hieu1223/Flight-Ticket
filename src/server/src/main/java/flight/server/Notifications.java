@@ -17,6 +17,14 @@ final class Notifications {
         items(state,"events").add(obj("userId",userId,"payload",notification));
     }
 
+    static void persist(Database database, EventQueue.Event event) {
+        if(event.delivery()!=EventQueue.Delivery.NOTIFICATION || event.keys().isEmpty()) return;
+        database.transact(state->{
+            for(var userId:event.keys()) store(state,userId,event.payload());
+            return null;
+        });
+    }
+
     static JsonObject flightChange(String flightId, JsonObject detail) {
         var payload=detail.deepCopy();
         payload.addProperty("event","FLIGHT_CHANGED");

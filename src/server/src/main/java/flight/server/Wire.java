@@ -181,12 +181,17 @@ final class Wire {
     }
 
     static JsonObject page(List<JsonObject> all,JsonObject request,String key,int budget) {
+        return page(all,request,key,budget,java.util.function.UnaryOperator.identity());
+    }
+
+    static JsonObject page(List<JsonObject> all,JsonObject request,String key,int budget,
+                           java.util.function.UnaryOperator<JsonObject> format) {
         int offset=request.has("offset")?(int)number(request,"offset",0,10_000_000):0;
         int limit=request.has("limit")?(int)number(request,"limit",1,50):20;
         var result=obj(key,arr(),"offset",offset,"limit",limit);
         var page=items(result,key);
         for (int i=offset; i<all.size() && page.size()<limit; ++i) {
-            page.add(all.get(i));
+            page.add(format.apply(all.get(i)));
             if (bytes(result)>budget) {
                 if (page.size()==1) throw error(500,"E_RESPONSE_TOO_LARGE");
                 page.remove(page.size()-1);

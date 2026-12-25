@@ -290,6 +290,7 @@ final class Catalog {
             if(str(updated,"status").equals("CANCELLED")) throw invalid("status");
             if(updated.has("airlineNote")&&!updated.get("airlineNote").isJsonNull()) text(updated,"airlineNote",512);
             validate(updated);
+            boolean statusChanged=!str(original,"status").equals(str(updated,"status"));
             var sold=child(state,"sold");
             if(!items(updated,"legs").equals(items(original,"legs"))
                 &&sold.entrySet().stream().anyMatch(e->e.getKey().startsWith(id+"/")&&e.getValue().getAsLong()>0)) {
@@ -299,7 +300,9 @@ final class Catalog {
                 for(int i=0;i<newLegs.size();i++)
                     for(String field:List.of("origin","destination"))
                         if(!newLegs.get(i).get(field).equals(oldLegs.get(i).get(field))) throw error(409,"E_INVALID_ITINERARY");
-                updateBookings(state,id,updated,newLegs);
+                updateBookings(state,id,updated,newLegs,statusChanged);
+            } else if(statusChanged) {
+                notifyFlight(state,id,obj("status",updated.get("status")));
             }
             if(!request.has("airlineNote")) {
                 child(state,"flights").add(id,updated);
@@ -327,7 +330,7 @@ final class Catalog {
         return Integer.parseInt(value.substring(value.lastIndexOf('/')+1))-1;
     }
 
-    private static void updateBookings(JsonObject state,String id,JsonObject updated,List<JsonObject> legs) {
+    private static void updateBookings(JsonObject state,String id,JsonObject updated,List<JsonObject> legs,boolean statusChanged) {
         for(var row:entries(state,"bookings")) {
             var booking=child(row,"booking");
             if(str(booking,"status").equals("CANCELLED")) continue;
@@ -341,7 +344,10 @@ final class Catalog {
                 var keys=items(allocation,"keys");
                 var departure=str(legs.get(originalPosition(keys.get(0))),"departTime");
                 var arrival=str(legs.get(originalPosition(keys.get(keys.size()-1))),"arriveTime");
-                if(departure.equals(str(flight,"departTime"))&&arrival.equals(str(flight,"arriveTime"))) continue;
+                if(departure.equals(str(flight,"departTime"))&&arrival.equals(str(flight,"arriveTime"))) {
+                    if(statusChanged&&change==null) change=Notifications.flightChange(id,obj("status",updated.get("status")));
+                    continue;
+                }
                 var eventStatus=time(departure).isAfter(time(str(flight,"departTime")))?"DELAYED":str(updated,"status");
                 flight.addProperty("departTime",departure);
                 flight.addProperty("arriveTime",arrival);

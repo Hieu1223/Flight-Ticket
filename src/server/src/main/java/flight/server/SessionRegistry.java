@@ -9,6 +9,13 @@ final class SessionRegistry {
     record Bound(Session session,long replayThrough) {}
     private final Map<String,Session> active=new LinkedHashMap<>();
     private final List<Session> retired=new ArrayList<>();
+    private final Database database;
+    private final EventQueue queue;
+
+    SessionRegistry(Database database,EventQueue queue) {
+        this.database=database;
+        this.queue=queue;
+    }
 
     synchronized Bound connect(JsonObject request,Session.Attachment attachment) {
         long ack=number(request,"lastProcessedSeq",0,Long.MAX_VALUE);
@@ -18,19 +25,23 @@ final class SessionRegistry {
             return new Bound(session,session.attach(attachment,ack,true));
         }
         if(active.size()>=512) throw error(503,"E_BUSY");
-        var session=new Session();
+        var session=new Session(database,queue);
         long replayThrough=session.attach(attachment,ack,false);
         active.put(session.id,session);
         return new Bound(session,replayThrough);
     }
 
     synchronized List<Session> active() {
+        reap();
+        return List.copyOf(active.values());
+    }
+
+    synchronized void reap() {
         var iterator=active.values().iterator();
         while(iterator.hasNext()) {
             var session=iterator.next();
             if(session.reap()) { retired.add(session); iterator.remove(); }
         }
-        return List.copyOf(active.values());
     }
 
     synchronized List<Session.State> snapshots() {

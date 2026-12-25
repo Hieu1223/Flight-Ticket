@@ -126,8 +126,7 @@ final class Bookings {
         account.addProperty("balance",balance-total);
         bookings.add(id,row);
         transaction(state,user,"BOOKING",total,booking.get("bookingId"),null);
-        for(var ticket:rows(tickets))
-            items(state,"delivery").add(obj("email",email,"phone",phone,"bookingId",id,"ticketNumber",ticket.get("ticketNumber"),"status","PENDING"));
+        for(var ticket:rows(tickets)) TicketDelivery.enqueue(state,email,booking,ticket);
         return obj("bookingId",id,"status","CONFIRMED","balance",num(account,"balance"),"transaction",completed(total));
     }
 

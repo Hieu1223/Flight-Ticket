@@ -5,6 +5,8 @@ import com.google.gson.JsonParser;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.function.Function;
 
 import static flight.server.Wire.*;
@@ -12,6 +14,7 @@ import static flight.server.Wire.*;
 final class Database implements AutoCloseable {
     private final java.sql.Connection connection;
     private JsonObject state;
+    private final Map<String,List<JsonObject>> notifications=new HashMap<>();
 
     Database(String path) throws SQLException {
         connection=DriverManager.getConnection("jdbc:sqlite:"+path);
@@ -30,6 +33,7 @@ final class Database implements AutoCloseable {
                     "outcomes",obj(),"sold",obj(),"delivery",arr(),"nextTicket",7380000000001L);
                 save(state);
             }
+            indexNotifications(0);
         } catch(SQLException|RuntimeException error) {
             connection.close();
             throw error;
@@ -50,15 +54,55 @@ final class Database implements AutoCloseable {
         var result=work.apply(next);
         if (!next.equals(state)) {
             int oldEvents=items(state,"events").size();
+            int oldDeliveries=items(state,"delivery").size();
             try { save(next); }
             catch(SQLException error) { throw new IllegalStateException("Database write failed",error); }
             state=next;
-            if (oldEvents!=items(state,"events").size()) notifyAll();
+            if (oldEvents!=items(state,"events").size()) {
+                indexNotifications(oldEvents);
+            }
+            if(oldEvents!=items(state,"events").size() || oldDeliveries!=items(state,"delivery").size()) notifyAll();
         }
         return result;
     }
 
     synchronized int eventCount() { return items(state,"events").size(); }
+
+    record DeliveryBatch(int total, List<JsonObject> pending) {}
+
+    synchronized DeliveryBatch pendingDeliveries() {
+        var entries=rows(state,"delivery");
+        return new DeliveryBatch(entries.size(),entries.stream()
+            .filter(entry->str(entry,"status").equals("PENDING")).map(JsonObject::deepCopy).toList());
+    }
+
+    synchronized void awaitDelivery(int previousTotal, long waitMillis) throws InterruptedException {
+        if(items(state,"delivery").size()==previousTotal) wait(waitMillis);
+    }
+
+    private void indexNotifications(int start) {
+        var events=items(state,"events");
+        for(int i=start;i<events.size();i++) {
+            var row=events.get(i).getAsJsonObject();
+            notifications.computeIfAbsent(str(row,"userId"),ignored->new ArrayList<>()).add(child(row,"payload"));
+        }
+    }
+
+    synchronized List<JsonObject> notifications(String userId,int offset,int limit) {
+        var history=notifications.getOrDefault(userId,List.of());
+        int start=Math.min(offset,history.size());
+        return List.copyOf(history.subList(start,Math.min(start+limit,history.size())));
+    }
+
+    synchronized JsonObject notificationHistory(String userId,JsonObject request) {
+        var history=notifications.getOrDefault(userId,List.of());
+        var result=page(history,request,"notifications",FRAME_LIMIT-512,Notifications::forDelivery);
+        int count=items(result,"notifications").size();
+        long next=num(result,"offset")+count;
+        result.addProperty("total",history.size());
+        result.add("nextOffset",element(count>0&&next<history.size()?next:null));
+        return result;
+    }
 
     synchronized List<JsonObject> events(int offset,int limit) {
         var source=items(state,"events");

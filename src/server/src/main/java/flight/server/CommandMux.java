@@ -5,11 +5,13 @@ import com.google.gson.JsonObject;
 import static flight.server.Wire.*;
 
 final class CommandMux {
+    private final Database database;
     private final Accounts accounts;
     private final Catalog catalog;
     private final Bookings bookings;
 
     CommandMux(Database database) {
+        this.database=database;
         accounts=new Accounts(database);
         catalog=new Catalog(database);
         bookings=new Bookings(database);
@@ -64,6 +66,7 @@ final class CommandMux {
             case "CHANGE_TICKET" -> bookings.change(request,user);
             case "GET_BALANCE" -> bookings.balance(user);
             case "GET_TRANSACTION_HISTORY" -> bookings.history(request,user);
+            case "GET_NOTIFICATION_HISTORY" -> database.notificationHistory(user.id(),request);
             case "CREATE_FLIGHT","UPDATE_FLIGHT","CANCEL_FLIGHT" -> {
                 if(!user.admin()) throw error(403,"E_FORBIDDEN");
                 yield switch(command) {

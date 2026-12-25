@@ -36,6 +36,7 @@ final class FlightWindow {
     private final FlightAdministration admin;
     private String username = "";
     private boolean busy;
+    private int unreadNotifications;
 
     FlightWindow(Connection connection) {
         this.connection = connection;
@@ -44,6 +45,10 @@ final class FlightWindow {
         admin = new FlightAdministration(this);
         connection.onEvent(event -> SwingUtilities.invokeLater(() -> {
             views.addNotification(event);
+            if (tabs.getSelectedComponent() != views.notifications) {
+                unreadNotifications++;
+                updateNotificationsTab();
+            }
             if (!signedIn() && "DEBUG_NOTIFICATION".equals(str(event, "event"))) status(str(event, "message"));
         }));
         connection.onSessionLost(() -> SwingUtilities.invokeLater(() -> {
@@ -56,6 +61,10 @@ final class FlightWindow {
         tabs.addTab("Wallet", views.wallet);
         tabs.addTab("Notifications", views.notifications);
         tabs.addChangeListener(event -> {
+            if (tabs.getSelectedComponent() == views.notifications) {
+                unreadNotifications = 0;
+                updateNotificationsTab();
+            }
             if (signedIn()) views.refreshSelected(tabs.getSelectedComponent());
         });
         setUser("");
@@ -100,6 +109,12 @@ final class FlightWindow {
     }
 
     boolean signedIn() { return !username.isEmpty(); }
+
+    private void updateNotificationsTab() {
+        int index = tabs.indexOfComponent(views.notifications);
+        if (index >= 0) tabs.setTitleAt(index, unreadNotifications == 0 ? "Notifications"
+            : "Notifications (" + unreadNotifications + ")");
+    }
 
     boolean isBusy() { return busy; }
 
@@ -197,6 +212,8 @@ final class FlightWindow {
             navigation.show(screens, "login");
             tabs.setSelectedIndex(0);
             views.clear();
+            unreadNotifications = 0;
+            updateNotificationsTab();
             if (changed) search.clearTrip();
         }
     }

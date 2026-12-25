@@ -86,7 +86,12 @@ The OS buffers TCP bytes for each connection. The mux dispatches directly to the
 
 ## Notifications
 
-- Account notifications are stored with a recipient userId and a general payload containing an event name, title, message, and timestamp. Event types can include their own additional fields. The dispatcher routes committed notifications to the affected user's sessions. Flight updates and their notifications commit in one transaction. The server monitor's debug broadcast queues notifications directly on active sessions for testing.
+Successful bookings queue one electronic ticket email per passenger for the booking contact. The ticket and its email job commit together. The SMTP worker wakes after commit and retries failed deliveries independently of checkout. A booking retry with the same idempotency key reuses the original ticket and delivery job.
+
+Set `FLIGHT_SMTP_URL` and `FLIGHT_SMTP_FROM` in the server JSON config to enable delivery. Use an `smtps://host:port` relay or an `smtp://host:port` relay with STARTTLS. Set `FLIGHT_SMTP_USER` and `FLIGHT_SMTP_PASSWORD` if the relay requires authentication.
+
+- Events carry a set of routing keys and a payload. The event queue looks up listeners by key. A session registers under its authenticated user ID and revokes its listener on logout or termination. A reconnect keeps the same session listener.
+- A persistence listener saves new account notifications for their user IDs. Flight updates save their notifications in the same database transaction as the update. The dispatcher reads the committed notification log with one cursor and publishes each record under its recipient key. Matching sessions read their own indexed history and queue frames for delivery and replay. The server monitor's debug broadcast queues notifications directly on active sessions for testing.
 - One authenticated NOTIFICATION_SUB opens one stream. The SSE task first registers with the shared event queue through listen(userId), using the session's authenticated userId. It then reads and streams all stored flight-change events for that user in database order. When the backlog is complete, the same task sends live events it receives from the shared queue's dispatcher.
 - The dispatcher routes live events to all active matching subscriptions. Each session sequences its own frames in its existing replay queue. If a session reaches its replay capacity, it waits for room and can catch up from the database independently of other sessions.
 - The subscription acknowledgment and event frames carry the subscription request ID. Each frame receives a session sequence number when it enters the session replay queue. Enqueuing a frame leaves the database event intact. Database retention is specified separately.

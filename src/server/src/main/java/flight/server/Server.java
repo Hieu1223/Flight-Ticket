@@ -13,7 +13,8 @@ import static flight.server.Wire.*;
 final class Server implements AutoCloseable {
     private final Database database;
     final MessageLog log;
-    final SessionRegistry sessions=new SessionRegistry();
+    final SessionRegistry sessions;
+    final EventQueue events=new EventQueue();
     final ConnectionRegistry connections=new ConnectionRegistry();
     private final ThreadPoolExecutor workers;
     private final ExecutorService readers=Executors.newCachedThreadPool();
@@ -23,6 +24,7 @@ final class Server implements AutoCloseable {
     private final CommandMux mux;
     private final Thread dispatcher;
     private final Thread mail;
+    private final ScheduledExecutorService sessionReaper=Executors.newSingleThreadScheduledExecutor();
     private final AtomicBoolean closed=new AtomicBoolean();
 
     Server() throws Exception {
@@ -37,9 +39,11 @@ final class Server implements AutoCloseable {
             MonthlySchedule.populateUpcoming(openedDatabase,YearMonth.now());
             openedLog=new MessageLog(configuredPath("FLIGHT_LOG","flight-server.jsonl"));
             database=openedDatabase;
+            sessions=new SessionRegistry(database,events);
+            events.observe(event->Notifications.persist(database,event));
             log=openedLog;
             mux=new CommandMux(database);
-            dispatcher=new Thread(new EventDispatcher(database,sessions,log),"flight-notifications");
+            dispatcher=new Thread(new EventDispatcher(database,events,log),"notifications");
             mail=new Thread(new TicketDelivery(database,log),"ticket-email");
             workers=new ThreadPoolExecutor(count,count,0,TimeUnit.SECONDS,new SynchronousQueue<>());
         } catch(Exception failure) {
@@ -66,6 +70,7 @@ final class Server implements AutoCloseable {
         workers.prestartAllCoreThreads();
         dispatcher.start();
         mail.start();
+        sessionReaper.scheduleWithFixedDelay(sessions::reap,1,1,TimeUnit.SECONDS);
         System.out.println("Flight Ticket Server\n"+address());
         while(!closed.get()) {
             Socket socket;
@@ -96,6 +101,7 @@ final class Server implements AutoCloseable {
         if(!closed.compareAndSet(false,true)) return;
         try { listener.close(); } catch(IOException ignored) {}
         sessions.shutdown();
+        sessionReaper.shutdownNow();
         open.forEach(Connection::close);
         dispatcher.interrupt();
         mail.interrupt();

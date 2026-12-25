@@ -1,5 +1,6 @@
 package flight.server;
 
+import com.google.gson.JsonObject;
 import jakarta.mail.*;
 import jakarta.mail.internet.*;
 
@@ -33,14 +34,19 @@ final class TicketDelivery implements Runnable {
         }
     }
 
+    static void enqueue(JsonObject state,String email,JsonObject booking,JsonObject ticket) {
+        items(state,"delivery").add(obj("email",email,"bookingId",booking.get("bookingId"),
+            "ticketNumber",ticket.get("ticketNumber"),"flights",booking.get("flights").deepCopy(),"status","PENDING"));
+    }
+
     @Override public void run() {
         if(relay==null) return;
         var retries=new HashMap<String,Instant>();
         while(!Thread.currentThread().isInterrupted()) {
             try {
-                for(var entry:rows(database.read(),"delivery")) {
+                var batch=database.pendingDeliveries();
+                for(var entry:batch.pending()) {
                     if(Thread.currentThread().isInterrupted()) return;
-                    if(!str(entry,"status").equals("PENDING")) continue;
                     var id=str(entry,"ticketNumber");
                     if(retries.getOrDefault(id,Instant.EPOCH).isAfter(now())) continue;
                     try {
@@ -58,7 +64,7 @@ final class TicketDelivery implements Runnable {
                         log.record(null,"ERROR",obj("component","Ticket email","ticketNumber",id,"error",error.toString()),false);
                     }
                 }
-                Thread.sleep(2000);
+                database.awaitDelivery(batch.total(),retries.isEmpty()?60_000:2_000);
             } catch(InterruptedException stop) { Thread.currentThread().interrupt(); }
         }
     }
@@ -90,13 +96,28 @@ final class TicketDelivery implements Runnable {
         message.setFrom(new InternetAddress(sender,true));
         message.setRecipients(Message.RecipientType.TO,InternetAddress.parse(str(entry,"email"),true));
         message.setSentDate(new Date());
-        message.setSubject("Electronic ticket "+id,"UTF-8");
-        message.setText("Ticket: "+id+"\r\nBooking: "+str(entry,"bookingId")+"\r\n","UTF-8");
+        message.setSubject("Booking confirmed: "+str(entry,"bookingId")+" · Ticket "+id,"UTF-8");
+        message.setText(confirmation(entry),"UTF-8");
         try(Transport transport=session.getTransport(protocol)) {
             transport.connect(relay.getHost(),relay.getPort(),user.isEmpty()?null:user,password.isEmpty()?null:password);
             message.saveChanges();
             transport.sendMessage(message,message.getAllRecipients());
         }
+    }
+
+    private static String confirmation(JsonObject entry) {
+        var text=new StringBuilder("Your flight booking is confirmed.\n\nBooking reference: ")
+            .append(str(entry,"bookingId")).append("\nTicket number: ").append(str(entry,"ticketNumber")).append('\n');
+        if(entry.has("flights")) {
+            text.append("\nItinerary\n");
+            for(var flight:rows(entry,"flights")) {
+                text.append(str(flight,"flightNumber")).append("  ").append(str(flight,"origin"))
+                    .append(" → ").append(str(flight,"destination")).append("  ").append(str(flight,"classType"))
+                    .append("\n  Departs: ").append(str(flight,"departTime"))
+                    .append("\n  Arrives: ").append(str(flight,"arriveTime")).append('\n');
+            }
+        }
+        return text.toString();
     }
 
     private static javax.net.ssl.SSLSocketFactory trust(String path) throws Exception {

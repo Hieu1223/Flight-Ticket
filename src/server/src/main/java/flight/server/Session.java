@@ -15,7 +15,6 @@ final class Session {
     private static final Duration IDLE=Duration.ofMinutes(15);
 
     record Outgoing(long sequence,boolean event,JsonObject message,byte[] frame) {}
-    record Subscription(long generation,int cursor) {}
     record State(String id,String username,String userId,String connection,String lastConnection,String state,
                  Instant created,Instant activity,long acknowledged,long attempted,long next,int running,
                  String subscription,int eventCursor,List<Outgoing> replay) {}
@@ -24,6 +23,9 @@ final class Session {
     final String id="s-"+token(16);
     private final Instant created=now();
     private final Deque<Outgoing> replay=new ArrayDeque<>();
+    private final Database database;
+    private final EventQueue queue;
+    private EventQueue.Listener eventListener;
     private Attachment current;
     private String lastConnection="";
     private Accounts.User user;
@@ -33,6 +35,11 @@ final class Session {
     private long lastActivity=System.nanoTime();
     private Instant activity=created;
     private String ended="";
+
+    Session(Database database,EventQueue queue) {
+        this.database=database;
+        this.queue=queue;
+    }
 
     synchronized long attach(Attachment attachment,long ack,boolean resume) {
         if(!ended.isEmpty()||idle()) throw error(401,"E_SESSION_INVALID");
@@ -68,6 +75,7 @@ final class Session {
         if(ack<=acknowledged) return;
         acknowledged=ack;
         while(!replay.isEmpty()&&replay.peekFirst().sequence()<=ack) replay.removeFirst();
+        drainNotifications();
     }
 
     synchronized boolean admit(Attachment attachment) {
@@ -128,33 +136,44 @@ final class Session {
         if(!ended.isEmpty()) throw error(401,"E_SESSION_INVALID");
         if(user!=null) throw error(403,"E_ALREADY_LOGGED_IN");
         user=identity;
-        ++eventGeneration;
         cursor=0;
         reply(request,result);
+        hookNotifications(identity.id());
+        drainNotifications();
         touch();
     }
 
     synchronized void logout(String request) {
         if(!ended.isEmpty()) throw error(401,"E_SESSION_INVALID");
+        revokeNotificationHook();
         user=null;
-        ++eventGeneration;
         cursor=0;
         reply(request,obj());
     }
 
-    synchronized Subscription subscription() {
-        return ended.isEmpty()&&user!=null?new Subscription(eventGeneration,cursor):null;
+    private void hookNotifications(String userId) {
+        long generation=++eventGeneration;
+        eventListener=queue.listen(userId,event->onEvent(generation,event));
     }
 
-    synchronized boolean notify(long generation,int index,JsonObject event) {
-        if(!ended.isEmpty()||user==null||generation!=eventGeneration) return false;
-        if(index<cursor) return true;
-        if(user.id().equals(str(event,"userId"))) {
-            var payload=Notifications.forDelivery(child(event,"payload"));
-            if(!enqueueNotification(payload)) return false;
+    private void revokeNotificationHook() {
+        ++eventGeneration;
+        if(eventListener!=null) eventListener.close();
+        eventListener=null;
+    }
+
+    private synchronized void onEvent(long generation,EventQueue.Event event) {
+        if(generation==eventGeneration&&event.delivery()!=EventQueue.Delivery.TRANSIENT) drainNotifications();
+    }
+
+    private void drainNotifications() {
+        if(eventListener==null||!ended.isEmpty()) return;
+        int free=EVENT_LIMIT-(int)replay.stream().filter(Outgoing::event).count();
+        if(free<=0) return;
+        for(var payload:database.notifications(user.id(),cursor,free)) {
+            enqueue(null,Notifications.forDelivery(payload),true);
+            cursor++;
         }
-        cursor=index+1;
-        return true;
     }
 
     synchronized boolean enqueueNotification(JsonObject notification) {
@@ -179,6 +198,7 @@ final class Session {
 
     private void end(String reason) {
         ended=reason;
+        revokeNotificationHook();
         if(current!=null) { closeAttachment(reason); current=null; }
         replay.clear();
         notifyAll();

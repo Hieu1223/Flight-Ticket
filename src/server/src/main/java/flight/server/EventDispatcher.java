@@ -1,29 +1,32 @@
 package flight.server;
 
+import java.util.Set;
+
 import static flight.server.Wire.*;
 
 final class EventDispatcher implements Runnable {
     private final Database database;
-    private final SessionRegistry registry;
+    private final EventQueue queue;
     private final MessageLog log;
+    private int cursor;
 
-    EventDispatcher(Database database,SessionRegistry registry,MessageLog log) {
+    EventDispatcher(Database database,EventQueue queue,MessageLog log) {
         this.database=database;
-        this.registry=registry;
+        this.queue=queue;
         this.log=log;
+        cursor=database.eventCount();
     }
 
     @Override public void run() {
         while(!Thread.currentThread().isInterrupted()) {
             try {
-                int known=database.eventCount();
-                for(var session:registry.active()) {
-                    var subscription=session.subscription();
-                    if(subscription==null) continue;
-                    int index=subscription.cursor();
-                    for(var event:database.events(index,256)) if(!session.notify(subscription.generation(),index++,event)) break;
+                var page=database.events(cursor,256);
+                for(var row:page) {
+                    queue.publish(new EventQueue.Event(Set.of(str(row,"userId")),child(row,"payload"),
+                        EventQueue.Delivery.STORED_NOTIFICATION));
+                    cursor++;
                 }
-                database.awaitEvents(known);
+                if(page.isEmpty()) database.awaitEvents(cursor);
             } catch(InterruptedException stop) {
                 Thread.currentThread().interrupt();
             } catch(RuntimeException error) {
