@@ -20,9 +20,9 @@
 
 ### GET_NOTIFICATION_HISTORY
 
-Requires authentication. Send optional `offset` (default 0) and `limit` (default 20, maximum 50). The reply includes `notifications`, `offset`, `limit`, `total`, and `nextOffset`. Results are ordered oldest first, so newly appended notifications do not shift earlier pages. A frame size limit can shorten a page. Use `nextOffset` for the next request or stop when it is null.
+Requires authentication. Send optional `offset` (default 0) and `limit` (default 20, maximum 50). The reply includes `notifications`, `offset`, and `limit` only (no `total` or `nextOffset`). Results are ordered oldest first, so newly appended notifications do not shift earlier pages. A frame size limit can shorten a page.
 
-Entries contain the stored event name, display text, timestamp when available, and event-specific fields. Session sequence numbers belong to live delivery frames. Debug broadcasts are not persisted and do not appear in history.
+Each entry contains only `title` and `message` (no `event`, `flightId`, `status`, or separate timestamp field; all details including flight ID, status, departure time, reason, and timestamp are placed inside `message`). Debug broadcasts are not persisted and do not appear in history.
 
 ### CONNECT
 

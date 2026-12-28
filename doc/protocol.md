@@ -134,7 +134,7 @@ Use `GET_NOTIFICATION_HISTORY` to retrieve stored notifications. This command re
 
 The server starts account notification delivery automatically after a successful LOGIN or REGISTER. It derives the recipient from the authenticated session and queues the authentication reply before sending notifications. It sends stored notifications in database order, followed by live notifications. Each account notification is persisted before dispatch. Each authenticated session for the same user receives its own copy with a sequence number from that session. The monitor can also broadcast a debug notification directly to active sessions for testing.
 
-A notification uses the same TCP framing and server sequence as command replies. It includes `handler: NOTIFICATION`, `sessionId`, `seq`, `code`, and `event`. It omits `requestId`. New notifications include a display `title`, `message`, and `createdAt`. Older stored notifications may lack a timestamp. Event-specific fields can accompany the display text. For example, a flight change includes the flight ID and status and may include a new departure time or cancellation reason.
+A notification uses the same TCP framing and server sequence as command replies. It includes `handler: NOTIFICATION`, `sessionId`, `seq`, `code`, `title`, and `message`. It omits `requestId`, `event`, `flightId`, `status`, and separate timestamp fields; all details are placed inside `message`.
 
 ```json
 {
@@ -142,12 +142,8 @@ A notification uses the same TCP framing and server sequence as command replies.
   "sessionId": "s-77e0",
   "seq": 11,
   "code": 200,
-  "event": "FLIGHT_CHANGED",
   "title": "Flight update",
-  "message": "FL-3d9a02c7 · CANCELLED",
-  "createdAt": "2026-12-11T08:38:00Z",
-  "flightId": "FL-3d9a02c7",
-  "status": "CANCELLED"
+  "message": "FL-3d9a02c7 · CANCELLED · 2026-12-11T08:38:00Z"
 }
 ```
 

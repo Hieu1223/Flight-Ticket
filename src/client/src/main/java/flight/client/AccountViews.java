@@ -13,7 +13,7 @@ import java.util.function.Function;
 import static flight.client.Jsons.*;
 
 final class AccountViews {
-    private static final String[] EVENTS = {"Title", "Message", "Time"};
+    private static final String[] EVENTS = {"Title", "Message"};
     private static final String[] COUPONS = {"Flight", "Airline", "Route", "Class", "Status"};
     private static final int NOTIFICATION_LIMIT = 20;
     final JPanel bookings;
@@ -103,14 +103,13 @@ final class AccountViews {
                 var items = rows(response, "notifications");
                 notificationOffset = start;
                 notificationPageSize = items.size();
-                hasMoreNotifications = response.has("nextOffset") && !response.get("nextOffset").isJsonNull();
+                hasMoreNotifications = items.size() == NOTIFICATION_LIMIT;
                 notificationsLoaded = true;
                 navigation.run();
                 var tableRows = items.stream().map(this::formatNotification).toList();
                 Ui.model(eventTable, EVENTS, tableRows);
-                long total = num(response, "total");
                 notificationCount.setText(items.isEmpty() ? "No notifications"
-                    : (start + 1) + "–" + (start + items.size()) + " of " + total);
+                    : (start + 1) + "–" + (start + items.size()));
                 notificationPrevious.setEnabled(!notificationOffsets.isEmpty());
                 notificationNext.setEnabled(hasMoreNotifications);
             });
@@ -119,13 +118,8 @@ final class AccountViews {
     private Object[] formatNotification(JsonObject event) {
         String title = str(event, "title");
         String message = str(event, "message");
-        if (title.isBlank()) title = str(event, "event").replace('_', ' ');
         if (title.isBlank()) title = "Notification";
-        if (message.isBlank() && event.has("flightId")) {
-            message = String.join(" · ", List.of("flightId", "status", "departTime", "reason").stream()
-                .map(field -> str(event, field)).filter(value -> !value.isBlank()).toList());
-        }
-        return new Object[]{title, message, str(event, "createdAt")};
+        return new Object[]{title, message};
     }
 
     void addNotification(JsonObject event) {
@@ -135,8 +129,7 @@ final class AccountViews {
         var model = (javax.swing.table.DefaultTableModel) eventTable.getModel();
         for (int i = 0; i < model.getRowCount(); i++) {
             if (java.util.Objects.equals(model.getValueAt(i, 0), row[0])
-                && java.util.Objects.equals(model.getValueAt(i, 1), row[1])
-                && java.util.Objects.equals(model.getValueAt(i, 2), row[2])) return;
+                && java.util.Objects.equals(model.getValueAt(i, 1), row[1])) return;
         }
         model.insertRow(0, row);
     }

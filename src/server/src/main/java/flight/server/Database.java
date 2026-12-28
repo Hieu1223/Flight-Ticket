@@ -101,12 +101,7 @@ final class Database implements AutoCloseable {
 
     synchronized JsonObject notificationHistory(String userId,JsonObject request) {
         var history=notifications.getOrDefault(userId,List.of());
-        var result=page(history,request,"notifications",FRAME_LIMIT-512,Notifications::forDelivery);
-        int count=items(result,"notifications").size();
-        long next=num(result,"offset")+count;
-        result.addProperty("total",history.size());
-        result.add("nextOffset",element(count>0&&next<history.size()?next:null));
-        return result;
+        return page(history,request,"notifications",FRAME_LIMIT-512,Notifications::forDelivery);
     }
 
     synchronized List<JsonObject> events(int offset,int limit) {

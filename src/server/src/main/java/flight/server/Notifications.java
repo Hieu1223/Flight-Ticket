@@ -2,19 +2,17 @@ package flight.server;
 
 import com.google.gson.JsonObject;
 
-import java.util.List;
-
 import static flight.server.Wire.*;
 
 final class Notifications {
     private Notifications() {}
 
     static JsonObject message(String event, String title, String message) {
-        return obj("event",event,"title",title,"message",message,"createdAt",now().toString());
+        return obj("title",title,"message",message);
     }
 
     static void store(JsonObject state, String userId, JsonObject notification) {
-        items(state,"events").add(obj("userId",userId,"payload",notification));
+        items(state,"events").add(obj("userId",userId,"payload",forDelivery(notification)));
     }
 
     static void persist(Database database, EventQueue.Event event) {
@@ -35,19 +33,38 @@ final class Notifications {
 
     static JsonObject forDelivery(JsonObject notification) {
         var payload=notification.deepCopy();
-        if(!str(payload,"event").equals("FLIGHT_CHANGED")) return payload;
-        if(str(payload,"changeType").equals("FLIGHT_DELAYED")) payload.addProperty("status","DELAYED");
-        for(var field:List.of("orderId","ownerCode","changeType")) payload.remove(field);
-        if(!payload.has("title")) payload.addProperty("title","Flight update");
-        if(!payload.has("message")) {
-            String status=str(payload,"status");
+        String title=str(payload,"title");
+        if(title.isBlank()) {
+            title=str(payload,"event").equals("FLIGHT_CHANGED")?"Flight update":"Notification";
+        }
+        String message=str(payload,"message");
+        if(message.isBlank()) {
+            String status=str(payload,"changeType").equals("FLIGHT_DELAYED")?"DELAYED":str(payload,"status");
             String departure=str(payload,"departTime");
             String reason=str(payload,"reason");
-            String message=str(payload,"flightId")+(status.isEmpty()?" updated":" · "+status);
-            if(!departure.isEmpty()) message+=" · Departure "+departure;
-            if(!reason.isEmpty()) message+=" · "+reason;
-            payload.addProperty("message",message);
+            String flightId=str(payload,"flightId");
+            StringBuilder text=new StringBuilder();
+            if(!flightId.isEmpty()) text.append(flightId);
+            if(!status.isEmpty()) {
+                if(!text.isEmpty()) text.append(" · ");
+                text.append(status);
+            } else if(!flightId.isEmpty()) {
+                text.append(" updated");
+            }
+            if(!departure.isEmpty()) {
+                if(!text.isEmpty()) text.append(" · ");
+                text.append("Departure ").append(departure);
+            }
+            if(!reason.isEmpty()) {
+                if(!text.isEmpty()) text.append(" · ");
+                text.append(reason);
+            }
+            message=text.toString();
         }
-        return payload;
+        String createdAt=str(payload,"createdAt");
+        if(!createdAt.isEmpty()&&!message.contains(createdAt)) {
+            message=message.isEmpty()?createdAt:message+" · "+createdAt;
+        }
+        return obj("title",title,"message",message);
     }
 }

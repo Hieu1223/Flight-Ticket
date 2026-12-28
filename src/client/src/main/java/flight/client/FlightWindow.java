@@ -50,7 +50,7 @@ final class FlightWindow {
                 unreadNotifications++;
                 updateNotificationsTab();
             }
-            if (!signedIn() && "DEBUG_NOTIFICATION".equals(str(event, "event"))) status(str(event, "message"));
+            if (!signedIn() && !str(event, "message").isBlank()) status(str(event, "message"));
         }));
         connection.onSessionLost(() -> SwingUtilities.invokeLater(() -> {
             setUser("");
