@@ -44,7 +44,7 @@ final class Program {
             var lock=new java.net.ServerSocket();
             try(lock) {
                 lock.bind(new java.net.InetSocketAddress(env("FLIGHT_BIND","127.0.0.1"),option("FLIGHT_PORT",4700,1,65535)));
-                try(var database=new Database(env("FLIGHT_DB","flight-ticket.db"))) {
+                try(var database=new Database(configuredPath("FLIGHT_DB","flight-ticket.db").toString())) {
                     System.out.println(month+" - "+MonthlySchedule.populate(database,month)+" flights added");
                 }
             }

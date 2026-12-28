@@ -2,8 +2,11 @@ package flight.server;
 
 import com.google.gson.*;
 import java.io.*;
+import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
 import java.nio.charset.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
@@ -92,7 +95,39 @@ final class Wire {
 
     static String env(String key,String fallback) {
         var value=System.getenv(key);
-        return value==null || value.isEmpty() ? fallback : value;
+        if(value!=null&&!value.isEmpty()) return value;
+        var setting=RuntimeConfig.VALUES.get(key);
+        if(setting==null||setting.isJsonNull()) return fallback;
+        if(!setting.isJsonPrimitive()) throw new IllegalArgumentException("Invalid server setting "+key);
+        return setting.getAsString();
+    }
+
+    private static final class RuntimeConfig {
+        static final Path DIRECTORY=directory();
+        static final JsonObject VALUES=load();
+
+        private static Path directory() {
+            try {
+                var location=Path.of(Wire.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+                return Files.isDirectory(location)?location:location.getParent();
+            } catch(URISyntaxException error) {
+                throw new IllegalStateException("Cannot locate server executable",error);
+            }
+        }
+
+        private static JsonObject load() {
+            var path=DIRECTORY.resolve("server.config.json");
+            if(Files.notExists(path)) return new JsonObject();
+            try(var input=Files.newBufferedReader(path)) {
+                var values=JSON.fromJson(input,JsonObject.class);
+                if(values!=null) return values;
+            } catch(IOException|JsonParseException ignored) {}
+            throw new IllegalArgumentException("Cannot read JSON config: "+path);
+        }
+    }
+
+    static Path configuredPath(String key,String fallback) {
+        return RuntimeConfig.DIRECTORY.resolve(env(key,fallback)).normalize();
     }
 
     static int option(String key, int fallback, int minimum, int maximum) {
@@ -146,12 +181,17 @@ final class Wire {
     }
 
     static JsonObject page(List<JsonObject> all,JsonObject request,String key,int budget) {
+        return page(all,request,key,budget,java.util.function.UnaryOperator.identity());
+    }
+
+    static JsonObject page(List<JsonObject> all,JsonObject request,String key,int budget,
+                           java.util.function.UnaryOperator<JsonObject> format) {
         int offset=request.has("offset")?(int)number(request,"offset",0,10_000_000):0;
         int limit=request.has("limit")?(int)number(request,"limit",1,50):20;
         var result=obj(key,arr(),"offset",offset,"limit",limit);
         var page=items(result,key);
         for (int i=offset; i<all.size() && page.size()<limit; ++i) {
-            page.add(all.get(i));
+            page.add(format.apply(all.get(i)));
             if (bytes(result)>budget) {
                 if (page.size()==1) throw error(500,"E_RESPONSE_TOO_LARGE");
                 page.remove(page.size()-1);

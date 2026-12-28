@@ -130,9 +130,11 @@ During periods without commands, the client periodically sends KEEPALIVE with it
 
 ## Server notifications
 
-The server starts notification delivery automatically after a successful LOGIN or REGISTER. It derives the recipient from the authenticated session and queues the authentication reply before sending notifications. The server sends stored flight changes for the user in database order, then sends live changes as they occur. Each event is persisted before dispatch. Each authenticated session for the same user receives its own copy with a sequence number from that session.
+Use `GET_NOTIFICATION_HISTORY` to retrieve stored notifications. This command reads the authenticated user's history independently of the live stream.
 
-A notification uses the same TCP framing and server sequence as command replies. It includes `handler` with the value `NOTIFICATION`, along with `sessionId`, `seq`, `code`, and `event`, plus the event-specific fields. It omits `requestId`. A flight change identifies the flight and its status. A delay uses `DELAYED` and can include a new departure time. A cancellation can include a reason.
+The server starts account notification delivery automatically after a successful LOGIN or REGISTER. It derives the recipient from the authenticated session and queues the authentication reply before sending notifications. It sends stored notifications in database order, followed by live notifications. Each account notification is persisted before dispatch. Each authenticated session for the same user receives its own copy with a sequence number from that session. The monitor can also broadcast a debug notification directly to active sessions for testing.
+
+A notification uses the same TCP framing and server sequence as command replies. It includes `handler: NOTIFICATION`, `sessionId`, `seq`, `code`, and `event`. It omits `requestId`. New notifications include a display `title`, `message`, and `createdAt`. Older stored notifications may lack a timestamp. Event-specific fields can accompany the display text. For example, a flight change includes the flight ID and status and may include a new departure time or cancellation reason.
 
 ```json
 {
@@ -141,6 +143,9 @@ A notification uses the same TCP framing and server sequence as command replies.
   "seq": 11,
   "code": 200,
   "event": "FLIGHT_CHANGED",
+  "title": "Flight update",
+  "message": "FL-3d9a02c7 · CANCELLED",
+  "createdAt": "2026-12-11T08:38:00Z",
   "flightId": "FL-3d9a02c7",
   "status": "CANCELLED"
 }
@@ -196,7 +201,7 @@ Role: customer.
 
 ## Pagination
 
-Collection commands accept an optional zero-based `offset` and a positive `limit` within the server's configured bounds. The defaults are offset 0 and the server's default page limit. Replies echo the applied `offset` and `limit`. Continue with the same filters and set the next offset to the current offset plus the number of items returned. An empty page ends the traversal. A page can contain fewer items than the limit when required by the frame size. Results use a stable sort order. The server pushes notification history without client pagination.
+Collection commands accept an optional zero-based `offset` and a positive `limit` within the server's configured bounds. The defaults are offset 0 and the server's default page limit. Replies echo the applied `offset` and `limit`. Continue with the same filters and set the next offset to the current offset plus the number of items returned. An empty page ends the traversal. A page can contain fewer items than the limit when required by the frame size. Results use a stable sort order. `GET_NOTIFICATION_HISTORY` also provides `nextOffset`, which is null at the end. Automatic notification delivery runs independently of these requests.
 
 ### GET_TRANSACTION_HISTORY
 

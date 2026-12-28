@@ -15,7 +15,6 @@ final class Session {
     private static final Duration IDLE=Duration.ofMinutes(15);
 
     record Outgoing(long sequence,boolean event,JsonObject message,byte[] frame) {}
-    record Subscription(int cursor) {}
     record State(String id,String username,String userId,String connection,String lastConnection,String state,
                  Instant created,Instant activity,long acknowledged,long attempted,long next,int running,
                  String subscription,int eventCursor,List<Outgoing> replay) {}
@@ -24,15 +23,23 @@ final class Session {
     final String id="s-"+token(16);
     private final Instant created=now();
     private final Deque<Outgoing> replay=new ArrayDeque<>();
+    private final Database database;
+    private final EventQueue queue;
+    private EventQueue.Listener eventListener;
     private Attachment current;
     private String lastConnection="";
     private Accounts.User user;
-    private String stream="";
+    private long eventGeneration;
     private long next=1,acknowledged,attempted;
     private int cursor,running;
     private long lastActivity=System.nanoTime();
     private Instant activity=created;
     private String ended="";
+
+    Session(Database database,EventQueue queue) {
+        this.database=database;
+        this.queue=queue;
+    }
 
     synchronized long attach(Attachment attachment,long ack,boolean resume) {
         if(!ended.isEmpty()||idle()) throw error(401,"E_SESSION_INVALID");
@@ -50,7 +57,7 @@ final class Session {
     synchronized String detach(Attachment attachment,boolean clean) {
         if(current!=attachment) return ended.isEmpty()?"Replaced by reconnect":ended;
         current=null;
-        if(clean) end("Signed out");
+        if(clean) end("Disconnected");
         notifyAll();
         return clean?"Orderly close":"Transport interrupted";
     }
@@ -68,6 +75,7 @@ final class Session {
         if(ack<=acknowledged) return;
         acknowledged=ack;
         while(!replay.isEmpty()&&replay.peekFirst().sequence()<=ack) replay.removeFirst();
+        drainNotifications();
     }
 
     synchronized boolean admit(Attachment attachment) {
@@ -83,21 +91,22 @@ final class Session {
 
     private void enqueue(String request,JsonObject result,boolean event) {
         JsonObject message=result.deepCopy();
-        envelope(message,request);
+        envelope(message,request,event);
         byte[] encoded;
         try { encoded=frame(message); }
         catch(Failure error) {
             message=error.reply();
-            envelope(message,request);
+            envelope(message,request,event);
             encoded=frame(message);
-            event=false;
         }
         replay.addLast(new Outgoing(next++,event,message,encoded));
         notifyAll();
     }
 
-    private void envelope(JsonObject message,String request) {
-        message.addProperty("requestId",request);
+    private void envelope(JsonObject message,String request,boolean event) {
+        message.addProperty("handler",event?"NOTIFICATION":"RESPONSE");
+        if(event) message.remove("requestId");
+        else message.addProperty("requestId",request);
         message.addProperty("sessionId",id);
         message.addProperty("seq",next);
         if(!message.has("code")) message.addProperty("code",200);
@@ -122,36 +131,53 @@ final class Session {
 
     synchronized boolean active() { return ended.isEmpty(); }
 
-    synchronized void authenticate(Accounts.User identity) {
+    synchronized void authenticate(Accounts.User identity,String request,JsonObject result) {
         if(!ended.isEmpty()) throw error(401,"E_SESSION_INVALID");
         if(user!=null) throw error(403,"E_ALREADY_LOGGED_IN");
         user=identity;
+        cursor=0;
+        reply(request,result);
+        hookNotifications(identity.id());
+        drainNotifications();
         touch();
     }
 
-    synchronized void subscribe(String request) {
+    synchronized void logout(String request) {
         if(!ended.isEmpty()) throw error(401,"E_SESSION_INVALID");
-        if(user==null) throw error(401,"E_NOT_AUTHENTICATED");
-        if(!stream.isEmpty()) throw invalid("subscription");
+        revokeNotificationHook();
+        user=null;
+        cursor=0;
         reply(request,obj());
-        stream=request;
     }
 
-    synchronized Subscription subscription() {
-        return ended.isEmpty()&&!stream.isEmpty()?new Subscription(cursor):null;
+    private void hookNotifications(String userId) {
+        long generation=++eventGeneration;
+        eventListener=queue.listen(userId,event->onEvent(generation,event));
     }
 
-    synchronized boolean notify(int index,JsonObject event) {
-        if(!ended.isEmpty()||stream.isEmpty()) return false;
-        if(index<cursor) return true;
-        if(user.id().equals(str(event,"userId"))) {
-            if(replay.stream().filter(Outgoing::event).count()>=EVENT_LIMIT) return false;
-            var payload=child(event,"payload").deepCopy();
-            if(str(payload,"changeType").equals("FLIGHT_DELAYED")) payload.addProperty("status","DELAYED");
-            for(var field:List.of("orderId","ownerCode","changeType")) payload.remove(field);
-            enqueue(stream,payload,true);
+    private void revokeNotificationHook() {
+        ++eventGeneration;
+        if(eventListener!=null) eventListener.close();
+        eventListener=null;
+    }
+
+    private synchronized void onEvent(long generation,EventQueue.Event event) {
+        if(generation==eventGeneration&&event.delivery()!=EventQueue.Delivery.TRANSIENT) drainNotifications();
+    }
+
+    private void drainNotifications() {
+        if(eventListener==null||!ended.isEmpty()) return;
+        int free=EVENT_LIMIT-(int)replay.stream().filter(Outgoing::event).count();
+        if(free<=0) return;
+        for(var payload:database.notifications(user.id(),cursor,free)) {
+            enqueue(null,Notifications.forDelivery(payload),true);
+            cursor++;
         }
-        cursor=index+1;
+    }
+
+    synchronized boolean enqueueNotification(JsonObject notification) {
+        if(!ended.isEmpty()||replay.stream().filter(Outgoing::event).count()>=EVENT_LIMIT) return false;
+        enqueue(null,notification,true);
         return true;
     }
 
@@ -171,6 +197,7 @@ final class Session {
 
     private void end(String reason) {
         ended=reason;
+        revokeNotificationHook();
         if(current!=null) { closeAttachment(reason); current=null; }
         replay.clear();
         notifyAll();
@@ -184,6 +211,6 @@ final class Session {
     synchronized State snapshot() {
         return new State(id,user==null?"":user.name(),user==null?"":user.id(),current==null?"":current.connection().id,
             lastConnection,ended.isEmpty()?(current==null?"Detached":user==null?"Guest":"Authenticated"):ended,
-            created,activity,acknowledged,attempted,next,running,stream,cursor,List.copyOf(replay));
+            created,activity,acknowledged,attempted,next,running,user==null?"":"Active",cursor,List.copyOf(replay));
     }
 }

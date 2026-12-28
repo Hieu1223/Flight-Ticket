@@ -29,6 +29,10 @@ final class MessageLog implements AutoCloseable {
     }
 
     synchronized void record(String connection,String direction,JsonObject message,boolean replayed) {
+        if(message.has("password")) {
+            message=message.deepCopy();
+            message.remove("password");
+        }
         var entry=obj("time",Instant.now().truncatedTo(ChronoUnit.MILLIS).toString(),"connectionId",connection,"direction",direction,"message",message);
         if(replayed) entry.addProperty("replay",true);
         var line=JSON.toJson(entry);
