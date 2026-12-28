@@ -26,6 +26,8 @@ final class Server implements AutoCloseable {
     private final Thread mail;
     private final ScheduledExecutorService sessionReaper=Executors.newSingleThreadScheduledExecutor();
     private final AtomicBoolean closed=new AtomicBoolean();
+    private final java.time.Instant started=now();
+    private final boolean smtpEnabled=!env("FLIGHT_SMTP_URL","").isEmpty();
 
     Server() throws Exception {
         int port=option("FLIGHT_PORT",4700,1,65535);
@@ -55,6 +57,15 @@ final class Server implements AutoCloseable {
     }
 
     String address() { return listener.getInetAddress().getHostAddress()+":"+listener.getLocalPort(); }
+
+    record Status(boolean running,java.time.Instant started,int activeWorkers,int totalWorkers,
+                  int pendingEmails,boolean smtpEnabled,int events) {}
+
+    Status status() {
+        int pending=database.pendingDeliveries().pending().size();
+        return new Status(!closed.get(),started,workers.getActiveCount(),workers.getMaximumPoolSize(),
+            pending,smtpEnabled,database.eventCount());
+    }
 
     record DebugBroadcast(int queued,int sessions) {}
 

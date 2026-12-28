@@ -165,59 +165,66 @@ final class Catalog {
         return result;
     }
 
-    private static List<JsonObject> matches(JsonObject state,JsonObject filter) {
-        var from=text(filter,"origin",3);
-        var to=text(filter,"destination",3);
+    private static List<JsonObject> matches(JsonObject state,JsonObject filter,boolean admin) {
+        var from=filter.has("origin")?text(filter,"origin",3):"";
+        var to=filter.has("destination")?text(filter,"destination",3):"";
         var date=filter.has("departDate")?text(filter,"departDate",10):"";
-        var airline=filter.has("airline")?text(filter,"airline",3):"";
-        if(!airport(state,from)||!airport(state,to)||from.equals(to)||!date.isEmpty()&&!date(date)) throw invalid("filter");
+        var operatingDate=filter.has("operatingDate")?text(filter,"operatingDate",10):"";
+        var airline=filter.has("airline")?text(filter,"airline",3).toUpperCase(Locale.ROOT):"";
+        var flightNumber=filter.has("flightNumber")?text(filter,"flightNumber",12).toUpperCase(Locale.ROOT):"";
+        var status=filter.has("status")?text(filter,"status",16).toUpperCase(Locale.ROOT):"";
+        if(!admin) {
+            if(from.isEmpty()||to.isEmpty()||!airport(state,from)||!airport(state,to)||from.equals(to)
+                ||!date.isEmpty()&&!date(date)) throw invalid("filter");
+        } else {
+            if(!from.isEmpty()&&!airport(state,from)||!to.isEmpty()&&!airport(state,to)
+                ||!from.isEmpty()&&from.equals(to)||!date.isEmpty()&&!date(date)
+                ||!operatingDate.isEmpty()&&!date(operatingDate)
+                ||!status.isEmpty()&&!STATUSES.contains(status)) throw invalid("filter");
+        }
         var result=new ArrayList<JsonObject>();
         for(var flight:entries(state,"flights")) {
-            if(!sellable(flight)||!airline.isEmpty()&&!airline.equals(str(flight,"airline"))) continue;
+            if(!admin&&!sellable(flight)) continue;
+            if(!airline.isEmpty()&&!airline.equals(str(flight,"airline").toUpperCase(Locale.ROOT))) continue;
+            if(!flightNumber.isEmpty()&&!str(flight,"flightNumber").toUpperCase(Locale.ROOT).contains(flightNumber)) continue;
+            if(!status.isEmpty()&&!status.equals(str(flight,"status").toUpperCase(Locale.ROOT))) continue;
+            if(!operatingDate.isEmpty()&&!operatingDate.equals(str(flight,"operatingDate"))) continue;
             var legs=rows(flight,"legs");
             var first=legs.get(0);
             var departure=str(first,"departTime");
-            if(from.equals(str(first,"origin"))&&to.equals(str(legs.get(legs.size()-1),"destination"))
-                    &&departure.startsWith(date)&&time(departure).isAfter(now())) result.add(flight);
+            if(!from.isEmpty()&&!from.equals(str(first,"origin"))) continue;
+            if(!to.isEmpty()&&!to.equals(str(legs.get(legs.size()-1),"destination"))) continue;
+            if(!date.isEmpty()&&!departure.startsWith(date)) continue;
+            if(!admin&&!time(departure).isAfter(now())) continue;
+            result.add(flight);
         }
         result.sort(Comparator.comparing((JsonObject f)->time(str(rows(f,"legs").get(0),"departTime"))).thenComparing(f->str(f,"flightId")));
         return result;
     }
 
-    JsonObject listFlights(JsonObject request) {
-        String date=request.has("operatingDate")?text(request,"operatingDate",10):"";
-        String flightNumber=request.has("flightNumber")?text(request,"flightNumber",12).toUpperCase(Locale.ROOT):"";
-        String airline=request.has("airline")?text(request,"airline",3).toUpperCase(Locale.ROOT):"";
-        if(!date.isEmpty()&&!date(date)) throw invalid("operatingDate");
-        var flights=entries(database.read(),"flights").stream()
-            .filter(flight->date.isEmpty()||date.equals(str(flight,"operatingDate")))
-            .filter(flight->airline.isEmpty()||airline.equals(str(flight,"airline").toUpperCase(Locale.ROOT)))
-            .filter(flight->flightNumber.isEmpty()||str(flight,"flightNumber").toUpperCase(Locale.ROOT).contains(flightNumber))
-            .map(flight->{
-                var legs=rows(flight,"legs");
-                var row=route(flight,legs.getFirst(),legs.getLast());
+    JsonObject search(JsonObject request,Accounts.User user) {
+        boolean admin=user!=null&&user.admin();
+        var filter=request.has("filter")?object(request,"filter"):admin?obj():invalidFilter();
+        var state=database.read();
+        var matched=matches(state,filter,admin);
+        var previews=matched.stream().map(flight->{
+            var row=summary(state,flight,false);
+            if(admin) {
                 row.add("status",flight.get("status"));
                 row.add("operatingDate",flight.get("operatingDate"));
-                return row;
-            })
-            .sorted(Comparator.comparing((JsonObject row)->time(str(row,"departTime")))
-                .thenComparing(row->str(row,"flightId")))
-            .toList();
-        var reply=page(flights,request,"flights");
-        reply.addProperty("total",flights.size());
+            }
+            return row;
+        }).toList();
+        var reply=page(previews,request,"flights");
+        if(admin) reply.addProperty("total",matched.size());
         return reply;
     }
 
-    JsonObject search(JsonObject request) {
-        var filter=object(request,"filter");
-        var state=database.read();
-        var previews=matches(state,filter).stream().map(flight->summary(state,flight,false)).toList();
-        return page(previews,request,"flights");
-    }
+    private static JsonObject invalidFilter() { throw invalid("filter"); }
 
     JsonObject stats(JsonObject request) {
         var state=database.read();
-        var flights=matches(state,object(request,"filter"));
+        var flights=matches(state,object(request,"filter"),false);
         var mode=text(request,"sampling",10);
         if(!Set.of("MIN","MAX","AVERAGE").contains(mode)) throw invalid("sampling");
         var metrics=request.has("metrics")?array(request,"metrics",3):arr("FARE","DURATION","STOPS");
@@ -277,22 +284,6 @@ final class Catalog {
             views.add(view);
         }
         return obj("flights",views);
-    }
-
-    JsonObject create(JsonObject request) {
-        var result=obj("flightId","FL-"+token(6),"flightNumber",text(request,"flightNumber",12),"airline",text(request,"airline",3),
-            "operatingDate",text(request,"operatingDate",10),"status","SCHEDULED","legs",array(request,"legs",12),
-            "segmentFares",array(request,"segmentFares",72),"baggageOptions",request.has("baggageOptions")?request.get("baggageOptions"):arr(),
-            "extraServiceOptions",request.has("extraServiceOptions")?request.get("extraServiceOptions"):arr());
-        if(request.has("airlineNote")) result.addProperty("airlineNote",text(request,"airlineNote",512));
-        return database.transact(state->{
-            validate(state,result);
-            if(entries(state,"flights").stream().anyMatch(flight->str(flight,"flightNumber").equals(str(result,"flightNumber"))
-                    &&str(flight,"operatingDate").equals(str(result,"operatingDate"))))
-                throw new Failure(409,"E_VALIDATION","flightNumber");
-            saveFlight(state,result);
-            return adminView(state,result);
-        });
     }
 
     JsonObject update(JsonObject request) {

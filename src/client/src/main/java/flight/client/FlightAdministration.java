@@ -82,7 +82,7 @@ final class FlightAdministration {
                 refresh();
             }),
             refreshButton);
-        var actions = Ui.row(Ui.button("Add flight", this::createFlight), details, edit, cancel);
+        var actions = Ui.row(details, edit, cancel);
         var header = new JPanel(new BorderLayout(0, 6));
         header.setOpaque(false);
         header.add(Ui.title("Flight administration"), BorderLayout.NORTH);
@@ -164,17 +164,18 @@ final class FlightAdministration {
     private void nextPage() { load(offset + displayed.size(), activeDate, activeFlightNumber, activeAirline); }
 
     private void load(int start, String date, String flightNumber, String airline) {
-        var request = obj("offset", start, "limit", PAGE_SIZE);
-        if (!date.isEmpty()) request.addProperty("operatingDate", date);
-        if (!flightNumber.isEmpty()) request.addProperty("flightNumber", flightNumber);
-        if (!airline.isEmpty()) request.addProperty("airline", airline);
+        var filter = obj();
+        if (!date.isEmpty()) filter.addProperty("operatingDate", date);
+        if (!flightNumber.isEmpty()) filter.addProperty("flightNumber", flightNumber);
+        if (!airline.isEmpty()) filter.addProperty("airline", airline);
+        var request = obj("filter", filter, "offset", start, "limit", PAGE_SIZE);
         var selected = selection();
         String selectedId = selected == null ? "" : str(selected, "flightId");
         window.submit(() -> {
             if (airportCodes.isEmpty()) loadAirportsQuietly();
             boolean airlinesWereEmpty = airlineCodes.isEmpty();
             if (airlinesWereEmpty) loadAirlinesQuietly();
-            return obj("reply", window.call("LIST_FLIGHTS", request), "refreshAirlines", airlinesWereEmpty);
+            return obj("reply", window.call("SEARCH_FLIGHTS", request), "refreshAirlines", airlinesWereEmpty);
         }, wrapper -> {
             if (wrapper.get("refreshAirlines").getAsBoolean()) populateAirlineFilter();
             var reply = child(wrapper, "reply");
@@ -255,21 +256,6 @@ final class FlightAdministration {
         airlineFilter.setSelectedItem(current.isEmpty() ? "All" : current);
     }
 
-    private void createFlight() {
-        if (airportCodes.isEmpty() || airlineCodes.isEmpty()) {
-            window.submit(() -> {
-                if (airportCodes.isEmpty()) loadAirportsQuietly();
-                if (airlineCodes.isEmpty()) loadAirlinesQuietly();
-                return null;
-            }, ignored -> {
-                populateAirlineFilter();
-                editor(null);
-            });
-        } else {
-            editor(null);
-        }
-    }
-
     private void details() {
         var flight = selection();
         if (flight == null) return;
@@ -340,24 +326,19 @@ final class FlightAdministration {
     }
 
     private void editor(JsonObject flight) {
-        boolean creating = flight == null;
-        var airline = new JComboBox<>(airlineCodes.toArray(String[]::new));
-        airline.setEditable(true);
-        airline.setSelectedItem(creating ? "" : str(flight, "airline"));
-        var number = Ui.text(creating ? "" : str(flight, "flightNumber"), 12);
-        String defaultDate = dateFilter.getText().strip();
-        if (defaultDate.isEmpty()) defaultDate = LocalDate.now().toString();
-        var date = new DateField(creating ? defaultDate : str(flight, "operatingDate"), 10);
-        var note = Ui.text(creating ? "" : str(flight, "airlineNote"), 38);
+        var airline = Ui.text(str(flight, "airline"), 10);
+        var number = Ui.text(str(flight, "flightNumber"), 12);
+        var date = new DateField(str(flight, "operatingDate"), 10);
+        var note = Ui.text(str(flight, "airlineNote"), 38);
         var status = new JComboBox<>(new String[]{"SCHEDULED", "BOARDING", "DEPARTED", "LANDED"});
-        if (!creating) status.setSelectedItem(str(flight, "status"));
-        airline.setEnabled(creating);
-        number.setEditable(creating);
-        date.setEditable(creating);
-        status.setEnabled(!creating);
+        status.setSelectedItem(str(flight, "status"));
+        airline.setEditable(false);
+        number.setEditable(false);
+        date.setEditable(false);
+        status.setEnabled(true);
 
         var tabs = new JTabbedPane();
-        var leg = new Editor(creating, 12, new String[]{"Origin", "Destination", "Departure", "Arrival"}, null);
+        var leg = new Editor(false, 12, new String[]{"Origin", "Destination", "Departure", "Arrival"}, null);
         leg.table.setRowHeight(42);
         leg.table.putClientProperty("terminateEditOnFocusLost", false);
         leg.table.setAutoResizeMode(JTable.AUTO_RESIZE_LAST_COLUMN);
@@ -381,7 +362,7 @@ final class FlightAdministration {
             return new Object[]{prevDest, "", nextDate + "T", nextDate + "T"};
         });
 
-        var fare = new Editor(creating, 72, new String[]{"Origin", "Destination", "Class", "Seats", "Fare VND"}, null);
+        var fare = new Editor(false, 72, new String[]{"Origin", "Destination", "Class", "Seats", "Fare VND"}, null);
         applyAirportEditor(fare.table, 0);
         applyAirportEditor(fare.table, 1);
         fare.table.getColumnModel().getColumn(2).setCellEditor(new DefaultCellEditor(new JComboBox<>(CABINS)));
@@ -392,20 +373,18 @@ final class FlightAdministration {
             return new Object[]{from, to, "", "", ""};
         });
 
-        var baggage = new Editor(creating, 16, new String[]{"Weight kg", "Price VND"}, null);
-        var extras = new Editor(creating, 16, new String[]{"Code", "Service", "Price VND"}, null);
+        var baggage = new Editor(false, 16, new String[]{"Weight kg", "Price VND"}, null);
+        var extras = new Editor(false, 16, new String[]{"Code", "Service", "Price VND"}, null);
 
-        if (!creating) {
-            for (var item : rows(flight, "legs"))
-                leg.add(str(item, "origin"), str(item, "destination"), str(item, "departTime"), str(item, "arriveTime"));
-            for (var item : rows(flight, "segmentFares"))
-                fare.add(str(item, "origin"), str(item, "destination"), str(item, "classType"),
-                    num(item, "seatCount"), num(item, "price"));
-            for (var item : rows(flight, "baggageOptions"))
-                baggage.add(num(item, "weightKg"), num(item, "price"));
-            for (var item : rows(flight, "extraServiceOptions"))
-                extras.add(str(item, "code"), str(item, "name"), num(item, "price"));
-        }
+        for (var item : rows(flight, "legs"))
+            leg.add(str(item, "origin"), str(item, "destination"), str(item, "departTime"), str(item, "arriveTime"));
+        for (var item : rows(flight, "segmentFares"))
+            fare.add(str(item, "origin"), str(item, "destination"), str(item, "classType"),
+                num(item, "seatCount"), num(item, "price"));
+        for (var item : rows(flight, "baggageOptions"))
+            baggage.add(num(item, "weightKg"), num(item, "price"));
+        for (var item : rows(flight, "extraServiceOptions"))
+            extras.add(str(item, "code"), str(item, "name"), num(item, "price"));
 
         tabs.addTab("Journey", leg.panel);
         tabs.addTab("Segment fares", fare.panel);
@@ -418,42 +397,22 @@ final class FlightAdministration {
             "Operating date", date,
             "Status", status,
             "Airline note (shared)", note);
-        var dialog = new JDialog(window.frame, creating ? "Create flight" : "Update flight · " + str(flight, "flightNumber"),
+        var dialog = new JDialog(window.frame, "Update flight · " + str(flight, "flightNumber"),
             Dialog.ModalityType.APPLICATION_MODAL);
         var close = Ui.button("Close", dialog::dispose);
-        var submit = new JButton(creating ? "Create" : "Save");
+        var submit = new JButton("Save");
         submit.setFont(Ui.FONT);
         submit.addActionListener(event -> {
             try {
                 if (!leg.finish() || !fare.finish() || !baggage.finish() || !extras.finish()) {
                     throw new IllegalArgumentException("Finish editing the current table cell.");
                 }
-                JsonObject request;
-                if (creating) {
-                    Object airlineItem = airline.isEditable() ? airline.getEditor().getItem() : airline.getSelectedItem();
-                    String airlineCode = upper(airlineItem == null ? "" : airlineItem.toString());
-                    String flightCode = upper(number.getText());
-                    if (airlineCode.length() < 2 || airlineCode.length() > 3) {
-                        throw new IllegalArgumentException("Airline code must be 2 or 3 characters (e.g. VN).");
-                    }
-                    if (flightCode.isEmpty() || !flightCode.startsWith(airlineCode)) {
-                        throw new IllegalArgumentException("Flight number must start with the airline code (e.g. " + airlineCode + "123).");
-                    }
-                    String opDate;
-                    try {
-                        opDate = LocalDate.parse(date.getText().strip()).toString();
-                    } catch (DateTimeException error) {
-                        throw new IllegalArgumentException("Operating date must use YYYY-MM-DD format.");
-                    }
-                    request = obj("airline", airlineCode, "flightNumber", flightCode, "operatingDate", opDate);
-                } else {
-                    request = obj("flightId", str(flight, "flightId"));
-                    if (!str(flight, "status").equals(status.getSelectedItem())) {
-                        request.addProperty("status", (String) status.getSelectedItem());
-                    }
+                var request = obj("flightId", str(flight, "flightId"));
+                if (!str(flight, "status").equals(status.getSelectedItem())) {
+                    request.addProperty("status", (String) status.getSelectedItem());
                 }
                 var text = note.getText().strip();
-                String earlier = creating ? "" : str(flight, "airlineNote");
+                String earlier = str(flight, "airlineNote");
                 if (!text.equals(earlier)) {
                     request.add("airlineNote", obj("value", text.isEmpty() ? null : text).get("value"));
                 }
@@ -461,20 +420,14 @@ final class FlightAdministration {
                 if (fare.included()) request.add("segmentFares", fares(fare));
                 if (baggage.included()) request.add("baggageOptions", baggage(baggage));
                 if (extras.included()) request.add("extraServiceOptions", services(extras));
-                if (!creating && request.size() == 1) {
+                if (request.size() == 1) {
                     dialog.dispose();
                     return;
                 }
-                save(dialog, submit, close, creating ? "CREATE_FLIGHT" : "UPDATE_FLIGHT", request, reply -> {
+                save(dialog, submit, close, "UPDATE_FLIGHT", request, reply -> {
                     var saved = child(reply, "flight");
                     result.setText(str(saved, "flightNumber") + " · " + route(saved) + " · " + str(saved, "status"));
-                    if (creating) {
-                        dateFilter.setText(str(saved, "operatingDate"));
-                        airlineCodes = List.of();
-                        refresh();
-                    } else {
-                        load(offset, activeDate, activeFlightNumber, activeAirline);
-                    }
+                    load(offset, activeDate, activeFlightNumber, activeAirline);
                 });
             } catch (IllegalArgumentException error) {
                 Ui.error(dialog, error.getMessage());

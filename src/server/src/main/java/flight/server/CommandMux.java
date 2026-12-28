@@ -30,7 +30,7 @@ final class CommandMux {
             }
             case "LIST_AIRPORTS" -> catalog.airports(request);
             case "LIST_AIRLINES" -> catalog.airlines(request);
-            case "SEARCH_FLIGHTS" -> catalog.search(request);
+            case "SEARCH_FLIGHTS" -> catalog.search(request,session.user());
             case "GET_FLIGHT_STATS" -> catalog.stats(request);
             case "GET_FLIGHT" -> catalog.details(request,session.user());
             default -> authenticated(command,request,session);
@@ -51,10 +51,6 @@ final class CommandMux {
         var user=session.user();
         if(user==null) throw error(401,"E_NOT_AUTHENTICATED");
         return switch(command) {
-            case "LIST_FLIGHTS" -> {
-                if(!user.admin()) throw error(403,"E_FORBIDDEN");
-                yield catalog.listFlights(request);
-            }
             case "GET_FLIGHT_IMPACT" -> {
                 if(!user.admin()) throw error(403,"E_FORBIDDEN");
                 yield bookings.flightImpact(request);
@@ -68,10 +64,9 @@ final class CommandMux {
             case "GET_BALANCE" -> bookings.balance(user);
             case "GET_TRANSACTION_HISTORY" -> bookings.history(request,user);
             case "GET_NOTIFICATION_HISTORY" -> database.notificationHistory(user.id(),request);
-            case "CREATE_FLIGHT","UPDATE_FLIGHT","CANCEL_FLIGHT" -> {
+            case "UPDATE_FLIGHT","CANCEL_FLIGHT" -> {
                 if(!user.admin()) throw error(403,"E_FORBIDDEN");
                 yield switch(command) {
-                    case "CREATE_FLIGHT" -> catalog.create(request);
                     case "UPDATE_FLIGHT" -> catalog.update(request);
                     default -> bookings.cancelFlight(request);
                 };

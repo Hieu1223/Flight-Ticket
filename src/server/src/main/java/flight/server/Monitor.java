@@ -29,6 +29,8 @@ final class Monitor {
     private final JFrame frame=new JFrame("Flight Ticket Server");
     private final JTabbedPane root=new JTabbedPane();
     private final JLabel totals=new JLabel(" ");
+    private final JLabel serverState=new JLabel("● Running");
+    private final JLabel serverMetrics=new JLabel(" ");
     private final Grid connections=new Grid("Connection","Remote address","Status","Session","Opened");
     private final Grid sessions=new Grid("Session","Account","State","Connection","Activity","Replay");
     private final Grid log=new Grid("Time","Direction","Request ID","Seq","Type");
@@ -88,10 +90,23 @@ final class Monitor {
         totals.setForeground(new Color(217,228,240));
         totals.setFont(UI);
         heading.add(totals,BorderLayout.EAST);
+        var statusBar=new JPanel(new BorderLayout(12,0));
+        statusBar.setBackground(Color.WHITE);
+        statusBar.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(1,0,0,0,new Color(214,222,232)),
+            new EmptyBorder(7,16,7,16)));
+        serverState.setFont(UI.deriveFont(Font.BOLD,13));
+        serverState.setForeground(new Color(20,118,62));
+        serverMetrics.setFont(UI.deriveFont(Font.PLAIN,13));
+        serverMetrics.setForeground(MUTED);
+        statusBar.add(serverState,BorderLayout.WEST);
+        statusBar.add(serverMetrics,BorderLayout.EAST);
+
         var content=new JPanel(new BorderLayout(0,10));
         content.setBackground(CANVAS);
         content.add(heading,BorderLayout.NORTH);
         content.add(root,BorderLayout.CENTER);
+        content.add(statusBar,BorderLayout.SOUTH);
         frame.setContentPane(content);
         frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         frame.setMinimumSize(new Dimension(930,640));
@@ -140,17 +155,25 @@ final class Monitor {
         try {
             var sockets=server.connections.snapshots();
             var sessionState=server.sessions.snapshots();
+            var serverStatus=server.status();
             var page=chosen.id().isEmpty()?null:server.log.page(chosen.id(),chosen.offset(),PAGE);
             long revision=++refreshRevision;
-            SwingUtilities.invokeLater(()->update(sockets,sessionState,chosen,page,revision));
+            SwingUtilities.invokeLater(()->update(sockets,sessionState,serverStatus,chosen,page,revision));
         } catch(Exception error) {
             SwingUtilities.invokeLater(()->pageInfo.setText("Message log unavailable"));
         }
     }
 
-    private void update(List<ConnectionRegistry.Snapshot> sockets,List<Session.State> current,Selection selected,
-                        MessageLog.Page page,long revision) {
+    private void update(List<ConnectionRegistry.Snapshot> sockets,List<Session.State> current,
+                        Server.Status status,Selection selected,MessageLog.Page page,long revision) {
         if(!frame.isDisplayable()||revision!=refreshRevision) return;
+        serverState.setText(status.running()?"● Running":"● Stopping");
+        serverState.setForeground(status.running()?new Color(20,118,62):new Color(165,38,38));
+        long seconds=Math.max(0,java.time.Duration.between(status.started(),now()).toSeconds());
+        String uptime=String.format("%02d:%02d:%02d",seconds/3600,(seconds%3600)/60,seconds%60);
+        String smtp=status.smtpEnabled()?"SMTP enabled ("+status.pendingEmails()+" pending)":"SMTP disabled";
+        serverMetrics.setText("Uptime "+uptime+"   ·   Workers "+status.activeWorkers()+"/"+status.totalWorkers()
+            +"   ·   Events "+status.events()+"   ·   "+smtp);
         var connected=sockets.stream().filter(row->row.closed()==null).count();
         var active=current.stream().filter(row->List.of("Guest","Authenticated","Detached").contains(row.state())).count();
         totals.setText(server.address()+"     ·     "+connected+" connections     ·     "+active+" sessions");
@@ -243,7 +266,11 @@ final class Monitor {
 
     private void renderPayload() {
         int index=log.table.getSelectedRow();
-        var next=logPage==null||index<0||index>=logPage.entries().size()?"":PRETTY.toJson(logPage.entries().get(index));
+        String next="";
+        if(logPage!=null&&index>=0&&index<logPage.entries().size()) {
+            var entry=logPage.entries().get(index);
+            next=PRETTY.toJson(entry.has("message")?entry.get("message"):entry);
+        }
         showText(payload,next);
     }
 
