@@ -23,6 +23,7 @@ final class FlightWindow {
     final JFrame frame = new JFrame("Flight Ticket");
     final JTabbedPane tabs = new JTabbedPane();
     private final JLabel account = new JLabel();
+    private final JLabel balanceLabel = new JLabel();
     private final JLabel connectionBadge = new JLabel();
     private final CardLayout navigation = new CardLayout();
     private final JPanel screens = new JPanel(navigation);
@@ -51,6 +52,10 @@ final class FlightWindow {
                 updateNotificationsTab();
             }
             if (!signedIn() && "DEBUG_NOTIFICATION".equals(str(event, "event"))) status(str(event, "message"));
+            if (signedIn() && "FLIGHT_CHANGED".equals(str(event, "event"))
+                && str(event, "message").contains("CANCELLED")) {
+                refreshBalanceQuietly();
+            }
         }));
         connection.onSessionLost(() -> SwingUtilities.invokeLater(() -> {
             setUser("");
@@ -63,7 +68,7 @@ final class FlightWindow {
         connectionBadge.setToolTipText("Server: " + connection.endpoint());
         updateConnectionStatus(connection.isConnected());
         addNavTab("Flights", search.page);
-        addNavTab("My Trips", views.bookings);
+        addNavTab("Bookings", views.bookings);
         addNavTab("Tickets", views.tickets);
         addNavTab("Wallet", views.wallet);
         addNavTab("Notifications", views.notifications);
@@ -115,15 +120,38 @@ final class FlightWindow {
         header.setBackground(Color.WHITE);
         header.setBorder(new EmptyBorder(11, 20, 11, 20));
         header.add(Ui.title("Flight Ticket"), BorderLayout.WEST);
-        header.add(Ui.row(connectionBadge, account, signOut), BorderLayout.EAST);
+        balanceLabel.setFont(Ui.FONT.deriveFont(Font.BOLD, 13f));
+        balanceLabel.setForeground(Ui.BLUE);
+        balanceLabel.setOpaque(true);
+        balanceLabel.setBackground(new Color(230, 242, 255));
+        balanceLabel.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(new Color(147, 197, 253)),
+            new EmptyBorder(4, 10, 4, 10)));
+        balanceLabel.setVisible(false);
+        balanceLabel.setToolTipText("Current wallet balance");
+        signOut.setToolTipText("Sign out of the current account");
+        header.add(Ui.row(connectionBadge, balanceLabel, account, signOut), BorderLayout.EAST);
 
         var content = new JPanel(new BorderLayout(0, 8));
         content.setBackground(Ui.PAPER);
         content.add(header, BorderLayout.NORTH);
         var login = new JPanel(new GridBagLayout());
         login.setOpaque(false);
-        login.add(Ui.stack(Ui.title("Login"), Ui.form("Username", loginName, "Password", loginPassword),
+        var subtitle = new JLabel("Sign in to search, compare, and manage flights");
+        subtitle.setForeground(new Color(90, 106, 125));
+        var loginCard = Ui.card(Ui.stack(
+            Ui.title("Login"),
+            Box.createVerticalStrut(4),
+            subtitle,
+            Box.createVerticalStrut(10),
+            Ui.form("Username", loginName, "Password", loginPassword),
+            Box.createVerticalStrut(8),
             Ui.row(signIn, register, Ui.navButton("Exit", frame::dispose))));
+        loginCard.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(new Color(206, 215, 226)),
+            new EmptyBorder(24, 30, 20, 30)));
+        login.add(loginCard);
+        loginName.addActionListener(event -> loginPassword.requestFocusInWindow());
         loginPassword.addActionListener(event -> login());
         screens.add(login, "login");
         screens.add(tabs, "customer");
@@ -166,6 +194,20 @@ final class FlightWindow {
     }
 
     boolean isBusy() { return busy; }
+
+    private void refreshBalanceQuietly() {
+        tasks.execute(() -> {
+            try {
+                var reply = connection.call("GET_BALANCE", obj());
+                long bal = num(reply, "balance");
+                SwingUtilities.invokeLater(() -> {
+                    if (signedIn()) updateBalance(bal);
+                });
+            } catch (Exception ignored) {
+                // Keep existing balance display if transient refresh fails.
+            }
+        });
+    }
 
     JsonObject call(String type) throws Exception { return call(type, obj()); }
 
@@ -213,6 +255,7 @@ final class FlightWindow {
                 Map.entry("E_INVALID_BOOKING", "Invalid booking"),
                 Map.entry("E_INSUFFICIENT_BALANCE", "Insufficient wallet balance"),
                 Map.entry("E_SOLD_OUT", "Insufficient seat availability"),
+                Map.entry("E_IDEMPOTENCY_CONFLICT", "Request conflict — please try again"),
                 Map.entry("E_BUSY", "Server busy"),
                 Map.entry("E_NOT_CANCELLABLE", "Ticket cannot be cancelled"),
                 Map.entry("E_NOT_CHANGEABLE", "Ticket cannot be changed"),
@@ -242,6 +285,13 @@ final class FlightWindow {
 
     void status(String value) { status.setText(value); }
 
+    void updateBalance(long amount) {
+        if (signedIn()) {
+            balanceLabel.setText(vnd(amount));
+            balanceLabel.setVisible(true);
+        }
+    }
+
     String statusText() { return status.getText(); }
 
     private void setBusy(boolean working) {
@@ -256,6 +306,10 @@ final class FlightWindow {
         account.setText(name);
         frame.getRootPane().setDefaultButton(signedIn() ? null : signIn);
         signOut.setVisible(signedIn());
+        if (!signedIn()) {
+            balanceLabel.setText("");
+            balanceLabel.setVisible(false);
+        }
         for (int index = 1; index <= 4; ++index) {
             tabs.setEnabledAt(index, signedIn());
             if (tabs.getTabComponentAt(index) instanceof JLabel label) {
@@ -289,12 +343,20 @@ final class FlightWindow {
         var password = new JPasswordField(24);
         var confirmation = new JPasswordField(24);
         var form = Ui.form("Username", name, "Email", email, "Password", password, "Confirm password", confirmation);
-        if (!Ui.confirm(frame, "Create account", form, "Register")) return;
+        var hint = new JLabel("Username: 3–32 chars (letters, digits, _ or -). Password: 8+ characters.");
+        hint.setFont(Ui.FONT.deriveFont(12f));
+        hint.setForeground(new Color(90, 106, 125));
+        if (!Ui.confirm(frame, "Create account", Ui.stack(form, Box.createVerticalStrut(4), hint), "Register")) return;
         var secret = password.getPassword();
         var repeated = confirmation.getPassword();
         boolean matches = Arrays.equals(secret, repeated);
+        boolean emptyPassword = secret.length == 0;
         Arrays.fill(secret, '\0');
         Arrays.fill(repeated, '\0');
+        if (name.getText().isBlank() || email.getText().isBlank() || emptyPassword) {
+            status("Enter username, email, and password");
+            return;
+        }
         if (!matches) {
             status("Passwords do not match");
             return;
@@ -311,6 +373,12 @@ final class FlightWindow {
         submit(() -> call(handler, fields), reply -> {
             setUser(str(reply, "username"));
             boolean administrator = reply.has("admin") && reply.get("admin").getAsBoolean();
+            if (administrator) {
+                balanceLabel.setText("");
+                balanceLabel.setVisible(false);
+            } else if (reply.has("balance")) {
+                updateBalance(num(reply, "balance"));
+            }
             navigation.show(screens, administrator ? "admin" : "customer");
             if (administrator) admin.refresh();
             else search.loadAirports();

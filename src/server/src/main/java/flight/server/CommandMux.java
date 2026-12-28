@@ -59,6 +59,7 @@ final class CommandMux {
             case "GET_BOOKING" -> bookings.get(request,user);
             case "LIST_BOOKINGS" -> bookings.list(request,user);
             case "LIST_TICKETS" -> bookings.tickets(request,user);
+            case "GET_TICKET" -> bookings.getTicket(request,user);
             case "CANCEL_TICKET" -> bookings.cancel(request,user);
             case "CHANGE_TICKET" -> bookings.change(request,user);
             case "GET_BALANCE" -> bookings.balance(user);

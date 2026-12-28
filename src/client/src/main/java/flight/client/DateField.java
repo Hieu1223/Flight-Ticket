@@ -38,7 +38,9 @@ final class DateField extends JPanel {
         setOpaque(false);
         this.defaultPickerDate = defaultPickerDate;
         input = Ui.text(value, width);
+        input.setToolTipText("YYYY-MM-DD or DD/MM/YYYY");
         calendar = Ui.button("Calendar", this::open);
+        calendar.setToolTipText("Open calendar picker");
         add(input, BorderLayout.CENTER);
         add(calendar, BorderLayout.EAST);
     }
@@ -63,16 +65,33 @@ final class DateField extends JPanel {
     void addActionListener(ActionListener action) { input.addActionListener(action); }
     void setEditable(boolean editable) { input.setEditable(editable); calendar.setEnabled(editable); }
 
-    private void open() { picker().show(calendar, 0, calendar.getHeight()); }
+    private void open() {
+        var dialog = pickerDialog();
+        dialog.pack();
+        var location = calendar.getLocationOnScreen();
+        var bounds = calendar.getGraphicsConfiguration().getBounds();
+        int x = Math.max(bounds.x, Math.min(location.x, bounds.x + bounds.width - dialog.getWidth()));
+        int y = location.y + calendar.getHeight();
+        if (y + dialog.getHeight() > bounds.y + bounds.height) {
+            y = Math.max(bounds.y, location.y - dialog.getHeight());
+        }
+        dialog.setLocation(x, y);
+        dialog.setVisible(true);
+    }
 
-    JPopupMenu picker() {
+    JDialog pickerDialog() {
         LocalDate parsed = parseFlexible(getText());
         LocalDate selected = parsed != null ? parsed : (defaultPickerDate != null ? defaultPickerDate : LocalDate.now());
-        var popup = new JPopupMenu();
-        popup.setLayout(new BorderLayout(0, 6));
-        popup.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+        var owner = SwingUtilities.getWindowAncestor(this);
+        var dialog = new JDialog(owner, "Select date", Dialog.ModalityType.APPLICATION_MODAL);
+        dialog.setResizable(false);
+        dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+
+        var content = new JPanel(new BorderLayout(0, 6));
+        content.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
         var month = new JComboBox<String>();
+        month.setPrototypeDisplayValue("September");
         for (var value : Month.values()) month.addItem(value.getDisplayName(TextStyle.FULL, Locale.getDefault()));
         month.setSelectedIndex(selected.getMonthValue() - 1);
 
@@ -83,13 +102,15 @@ final class DateField extends JPanel {
         var year = new JComboBox<Integer>(yearModel);
         year.setEditable(true);
         year.setSelectedItem(selected.getYear());
-        year.setPreferredSize(new Dimension(76, year.getPreferredSize().height));
+        year.setPreferredSize(new Dimension(80, year.getPreferredSize().height));
 
         var lastValidYear = new int[]{selected.getYear()};
+        var syncing = new boolean[]{false};
         var grid = new JPanel(new GridLayout(7, 7, 3, 3));
 
         java.util.function.IntSupplier currentYear = () -> {
-            Object raw = year.getSelectedItem();
+            Object raw = year.isEditable() ? year.getEditor().getItem() : year.getSelectedItem();
+            if (raw == null || raw.toString().isBlank()) raw = year.getSelectedItem();
             if (raw instanceof Integer i && i >= 1 && i <= 9999) {
                 lastValidYear[0] = i;
                 return i;
@@ -107,8 +128,10 @@ final class DateField extends JPanel {
         };
 
         Runnable redraw = () -> {
+            if (syncing[0]) return;
             int y = currentYear.getAsInt();
-            var period = YearMonth.of(y, month.getSelectedIndex() + 1);
+            int monthIdx = Math.max(0, month.getSelectedIndex());
+            var period = YearMonth.of(y, monthIdx + 1);
             var existing = parseFlexible(getText());
             grid.removeAll();
             for (String label : new String[]{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}) {
@@ -125,11 +148,11 @@ final class DateField extends JPanel {
                     var date = period.atDay(day);
                     var pick = Ui.button(Integer.toString(day), () -> {
                         setText(date.toString());
-                        popup.setVisible(false);
+                        dialog.dispose();
                     });
                     pick.setFont(Ui.FONT.deriveFont(12f));
                     Ui.compactNimbusButton(pick, new Insets(2, 4, 2, 4));
-                    pick.setPreferredSize(new Dimension(34, 28));
+                    pick.setPreferredSize(new Dimension(36, 28));
                     if (date.equals(existing)) {
                         pick.setForeground(Ui.BLUE);
                         pick.setFont(Ui.FONT.deriveFont(Font.BOLD, 12f));
@@ -141,8 +164,18 @@ final class DateField extends JPanel {
             grid.repaint();
         };
 
-        var previous = Ui.button("<", () -> move(month, year, currentYear, -1));
-        var next = Ui.button(">", () -> move(month, year, currentYear, 1));
+        var previous = Ui.button("<", () -> {
+            syncing[0] = true;
+            try { move(month, year, currentYear, -1); }
+            finally { syncing[0] = false; }
+            redraw.run();
+        });
+        var next = Ui.button(">", () -> {
+            syncing[0] = true;
+            try { move(month, year, currentYear, 1); }
+            finally { syncing[0] = false; }
+            redraw.run();
+        });
         Ui.compactNimbusButton(previous, new Insets(2, 6, 2, 6));
         Ui.compactNimbusButton(next, new Insets(2, 6, 2, 6));
         previous.setPreferredSize(new Dimension(30, 28));
@@ -150,10 +183,14 @@ final class DateField extends JPanel {
 
         month.addActionListener(event -> redraw.run());
         year.addActionListener(event -> redraw.run());
-        popup.add(Ui.row(previous, month, year, next), BorderLayout.NORTH);
-        popup.add(grid, BorderLayout.CENTER);
+        content.add(Ui.row(previous, month, year, next), BorderLayout.NORTH);
+        content.add(grid, BorderLayout.CENTER);
+        dialog.setContentPane(content);
+        dialog.getRootPane().registerKeyboardAction(event -> dialog.dispose(),
+            KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0),
+            JComponent.WHEN_IN_FOCUSED_WINDOW);
         redraw.run();
-        return popup;
+        return dialog;
     }
 
     private static void move(JComboBox<String> month, JComboBox<Integer> year, java.util.function.IntSupplier currentYear, int step) {

@@ -109,8 +109,7 @@ final class MonthlySchedule {
     private static JsonObject flight(Service service,LocalDate date,String code,Instant current) {
         var departure=date.atTime(service.departure()).atZone(zone(service.origin()));
         var arrival=departure.plusMinutes(service.minutes()).withZoneSameInstant(zone(service.destination()));
-        String status=departure.toInstant().isAfter(current)?"SCHEDULED":
-            arrival.toInstant().isAfter(current)?"DEPARTED":"LANDED";
+        String status="SCHEDULED";
         String from=service.origin(),to=service.destination();
         long fare=service.fare()+((date.getDayOfMonth()+service.number())%7)*70_000L;
         int economy=service.minutes()>600?198:132;
@@ -118,9 +117,7 @@ final class MonthlySchedule {
             obj("origin",from,"destination",to,"classType","BUSINESS","seatCount",24,"price",fare*23/10));
         return obj("flightId","FL-"+code+"-"+date,"flightNumber",code,"airline",service.airline(),"operatingDate",date.toString(),
             "status",status,"legs",arr(obj("position",1,"origin",from,"destination",to,"departTime",STAMP.format(departure),
-                "arriveTime",STAMP.format(arrival))),"segmentFares",fares,
-            "baggageOptions",arr(obj("weightKg",20,"price",420_000),obj("weightKg",30,"price",620_000)),
-            "extraServiceOptions",arr(obj("code","MEAL","name","Meal selection","price",160_000)));
+                "arriveTime",STAMP.format(arrival))),"segmentFares",fares);
     }
 
     private static ZoneId zone(String airport) {

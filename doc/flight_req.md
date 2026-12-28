@@ -34,20 +34,16 @@ RESERVE_BOOKING -> reserve seats + debit balance + issue tickets
 | Entity | Fields |
 |---|---|
 | Airport | `iataCode`, `name`, `city`, `country` |
-| Airline | Published airline `code` and optional `note` |
-| Flight | `flightId`, `airline`, `flightNumber`, `operatingDate`, `status`, ordered `legs`, `segmentFares`, `baggageOptions`, `extraServiceOptions` |
+| Airline | Published airline `code` and `name` |
+| Flight | `flightId`, `airline`, `flightNumber`, `operatingDate`, `status`, ordered `legs`, `segmentFares` |
 | FlightLeg | `position`, `origin`, `destination`, `departTime`, `arriveTime` |
 | SegmentFare | `origin`, `destination`, `classType`, `seatCount`, `price` |
-| Booking | `bookingId`, `userId`, `passengers`, `contact`, `flights`, `status`, `total`, `createdAt` |
+| Booking | `bookingId`, `userId`, `contact`, `flights`, `ticketNumbers`, `status` (`CONFIRMED`, `PARTIALLY_CANCELLED`, `CANCELLED`), `total`, `createdAt` |
 | Passenger | `fullName`, `birthDate`, `idNumber` |
-| booking passenger | Passenger details and optional `addOns` for that passenger's flight selections. |
-| Flight add-ons | `flightId`, `startLeg`, `endLeg`, `baggage`, `extraServices` |
-| Baggage option | `weightKg` allowance per bag and `price` per bag. |
-| Extra service option | Service `code`, `name`, and `price` per unit. |
-| Contact | `email`, `phone` |
+| Contact | `email` |
 | BookedFlight | `flightId`, `classType`, `airline`, `flightNumber`, `origin`, `destination`, `departTime`, `arriveTime`, `unitPrice`, `status` |
-| Ticket | `ticketNumber`, `bookingId`, `passenger` (full passenger details), `issuedAt`, `coupons` |
-| TicketCoupon | `sequence`, `flight` (flight ID, origin, destination, and class), `status` |
+| Ticket | `ticketNumber`, `bookingId`, `issuedAt`, `status` (`OPEN`, `CANCELLED`, `EXPIRED`, `PARTIAL`), `total`, `contact`, `passenger`, `coupons` |
+| TicketCoupon | `sequence`, `status`, `unitPrice`, `flight` (`flightId`, `flightNumber`, `airline`, `origin`, `destination`, `departTime`, `arriveTime`, `classType`) |
 
 IDs are strings. The server assigns booking IDs and 13-digit ticket numbers. Positions and coupon sequences start at one. Class types are ECONOMY, BUSINESS, and FIRST. Seat counts and VND amounts are nonnegative integers. Dates use YYYY-MM-DD. Timestamps use ISO 8601 with a UTC offset.
 

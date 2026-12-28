@@ -32,6 +32,8 @@ final class FlightAdministration {
     private final DateField dateFilter = new DateField(LocalDate.now().toString(), 10);
     private final JTextField flightNumberFilter = Ui.text("", 8);
     private final JComboBox<String> airlineFilter = new JComboBox<>(new String[]{"All"});
+    private final JComboBox<String> statusFilter = new JComboBox<>(new String[]{"All", "SCHEDULED", "DELAYED", "CANCELLED"});
+    private boolean updatingFilters;
     private final JTable flights = Ui.table(COLUMNS);
     private List<JsonObject> displayed = List.of();
     private List<String> airportCodes = List.of();
@@ -39,10 +41,11 @@ final class FlightAdministration {
     private String activeDate = "";
     private String activeFlightNumber = "";
     private String activeAirline = "";
+    private String activeStatus = "";
     private int offset;
-    private final JButton previous = Ui.navButton("Previous", () -> load(Math.max(0, offset - PAGE_SIZE), activeDate, activeFlightNumber, activeAirline));
+    private final JButton previous = Ui.navButton("Previous", () -> load(Math.max(0, offset - PAGE_SIZE), activeDate, activeFlightNumber, activeAirline, activeStatus));
     private final JButton next = Ui.navButton("Next", this::nextPage);
-    private final JButton refreshButton = Ui.button("Refresh", () -> load(offset, activeDate, activeFlightNumber, activeAirline));
+    private final JButton refreshButton = Ui.button("Refresh", () -> load(offset, activeDate, activeFlightNumber, activeAirline, activeStatus));
     private final JButton details = Ui.button("Details", this::details);
     private final JButton edit = Ui.button("Edit flight", this::update);
     private final JButton cancel = Ui.button("Cancel flight", this::cancel);
@@ -57,7 +60,8 @@ final class FlightAdministration {
         });
         flights.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent event) {
-                if (event.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(event)) {
+                if (event.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(event)
+                    && flights.rowAtPoint(event.getPoint()) >= 0) {
                     var flight = selection();
                     if (flight == null) return;
                     if ("CANCELLED".equals(str(flight, "status"))) details();
@@ -68,31 +72,46 @@ final class FlightAdministration {
         configureMainTableWidths();
         dateFilter.addActionListener(event -> refresh());
         flightNumberFilter.addActionListener(event -> refresh());
+        airlineFilter.addActionListener(event -> { if (!updatingFilters) refresh(); });
+        statusFilter.addActionListener(event -> { if (!updatingFilters) refresh(); });
+        flightNumberFilter.setToolTipText("Filter by flight number (partial match)");
+        airlineFilter.setToolTipText("Filter by airline code");
+        statusFilter.setToolTipText("Filter by flight status");
         previous.setEnabled(false);
         next.setEnabled(false);
         updateActions();
 
-        var filters = Ui.row(
-            Ui.field("Operating date", dateFilter),
-            Ui.field("Flight #", flightNumberFilter),
-            Ui.field("Airline", airlineFilter),
-            Ui.button("Show flights", this::refresh),
-            Ui.button("All dates", () -> {
-                dateFilter.setText("");
-                refresh();
-            }),
-            refreshButton);
+        var showFlightsBtn = Ui.compactPrimaryButton("Show flights", this::refresh);
+        var allDatesBtn = Ui.button("All dates", () -> {
+            dateFilter.setText("");
+            refresh();
+        });
+        allDatesBtn.setToolTipText("Clear operating date filter and show all dates");
+        var buttonStrip = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 0));
+        buttonStrip.setOpaque(false);
+        buttonStrip.add(showFlightsBtn);
+        buttonStrip.add(allDatesBtn);
+        buttonStrip.add(refreshButton);
+        var filters = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 4));
+        filters.setOpaque(false);
+        filters.add(Ui.field("Operating date", dateFilter));
+        filters.add(Ui.field("Flight #", flightNumberFilter));
+        filters.add(Ui.field("Airline", airlineFilter));
+        filters.add(Ui.field("Status", statusFilter));
+        filters.add(Ui.field(" ", buttonStrip));
         var actions = Ui.row(details, edit, cancel);
+        var topRow = new JPanel(new BorderLayout(12, 0));
+        topRow.setOpaque(false);
+        topRow.add(Ui.title("Flight administration"), BorderLayout.WEST);
+        topRow.add(actions, BorderLayout.EAST);
         var header = new JPanel(new BorderLayout(0, 6));
         header.setOpaque(false);
-        header.add(Ui.title("Flight administration"), BorderLayout.NORTH);
-        var toolbar = new JPanel(new BorderLayout(12, 0));
-        toolbar.setOpaque(false);
-        toolbar.add(filters, BorderLayout.WEST);
-        toolbar.add(actions, BorderLayout.EAST);
-        header.add(toolbar, BorderLayout.CENTER);
+        header.add(topRow, BorderLayout.NORTH);
+        header.add(filters, BorderLayout.CENTER);
 
         result.setForeground(Ui.INK);
+        count.setFont(Ui.FONT.deriveFont(13f));
+        count.setForeground(new Color(90, 106, 125));
         var paging = new JPanel(new BorderLayout(10, 0));
         paging.setOpaque(false);
         paging.add(Ui.row(previous, next, count), BorderLayout.WEST);
@@ -102,10 +121,27 @@ final class FlightAdministration {
     }
 
     private void configureMainTableWidths() {
-        int[] widths = {95, 70, 110, 185, 185, 110};
+        int[] widths = {95, 75, 115, 195, 195, 115};
         for (int i = 0; i < widths.length; i++) {
             flights.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         }
+        flights.getColumnModel().getColumn(1).setCellRenderer(new javax.swing.table.DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                                     boolean hasFocus, int row, int column) {
+                super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                String code = value == null ? "" : value.toString();
+                setFont(Ui.FONT);
+                setHorizontalAlignment(SwingConstants.CENTER);
+                setBorder(new javax.swing.border.EmptyBorder(0, 8, 0, 8));
+                String name = FlightDetails.airlineName(code);
+                setToolTipText(name.equals(code) ? null : name);
+                return this;
+            }
+        });
+        flights.getColumnModel().getColumn(2).setCellRenderer(Ui.centerRenderer());
+        flights.getColumnModel().getColumn(3).setCellRenderer(Ui.centerRenderer());
+        flights.getColumnModel().getColumn(4).setCellRenderer(Ui.centerRenderer());
+        flights.getColumnModel().getColumn(5).setCellRenderer(Ui.statusRenderer());
     }
 
     void clear() {
@@ -115,10 +151,17 @@ final class FlightAdministration {
         activeDate = "";
         activeFlightNumber = "";
         activeAirline = "";
+        activeStatus = "";
         offset = 0;
-        dateFilter.setText(LocalDate.now().toString());
-        flightNumberFilter.setText("");
-        airlineFilter.setModel(new DefaultComboBoxModel<>(new String[]{"All"}));
+        updatingFilters = true;
+        try {
+            dateFilter.setText(LocalDate.now().toString());
+            flightNumberFilter.setText("");
+            airlineFilter.setModel(new DefaultComboBoxModel<>(new String[]{"All"}));
+            statusFilter.setSelectedIndex(0);
+        } finally {
+            updatingFilters = false;
+        }
         count.setText("");
         result.setText(" ");
         flights.clearSelection();
@@ -139,20 +182,33 @@ final class FlightAdministration {
     private void updateActions() {
         var flight = selection();
         String status = flight == null ? "" : str(flight, "status");
+        boolean editable = flight != null && !status.equals("CANCELLED");
         details.setEnabled(flight != null);
-        edit.setEnabled(flight != null && !status.equals("CANCELLED"));
-        cancel.setEnabled(flight != null && !status.equals("CANCELLED") && !status.equals("LANDED"));
+        edit.setEnabled(editable);
+        cancel.setEnabled(editable);
+        details.setToolTipText(flight != null ? "View full flight schedule, availability, and segment fares" : "Select a flight");
+        edit.setToolTipText(editable ? "Update flight status, schedule, or segment fares (or double-click a row)"
+            : flight != null ? "Cancelled flights cannot be edited" : "Select a flight");
+        cancel.setToolTipText(editable ? "Cancel flight and refund affected bookings"
+            : flight != null ? "Flight is already cancelled" : "Select a flight");
     }
 
     void refresh() {
-        try {
-            String date = dateFilter.getText().strip();
-            String number = upper(flightNumberFilter.getText());
-            String airline = selectedAirlineFilter();
-            load(0, date.isEmpty() ? "" : LocalDate.parse(date).toString(), number, airline);
-        } catch (DateTimeException error) {
-            window.status("Enter a valid operating date (YYYY-MM-DD)");
+        String date = dateFilter.getText().strip();
+        String isoDate = "";
+        if (!date.isEmpty()) {
+            var parsed = DateField.parseFlexible(date);
+            if (parsed == null) {
+                window.status("Enter a valid operating date (YYYY-MM-DD or DD/MM/YYYY)");
+                return;
+            }
+            isoDate = parsed.toString();
+            dateFilter.setText(isoDate);
         }
+        String number = upper(flightNumberFilter.getText());
+        String airline = selectedAirlineFilter();
+        String status = selectedStatusFilter();
+        load(0, isoDate, number, airline, status);
     }
 
     private String selectedAirlineFilter() {
@@ -161,13 +217,20 @@ final class FlightAdministration {
         return upper(selected.toString());
     }
 
-    private void nextPage() { load(offset + displayed.size(), activeDate, activeFlightNumber, activeAirline); }
+    private String selectedStatusFilter() {
+        Object selected = statusFilter.getSelectedItem();
+        if (selected == null || "All".equals(selected.toString())) return "";
+        return upper(selected.toString());
+    }
 
-    private void load(int start, String date, String flightNumber, String airline) {
+    private void nextPage() { load(offset + displayed.size(), activeDate, activeFlightNumber, activeAirline, activeStatus); }
+
+    private void load(int start, String date, String flightNumber, String airline, String status) {
         var filter = obj();
         if (!date.isEmpty()) filter.addProperty("operatingDate", date);
         if (!flightNumber.isEmpty()) filter.addProperty("flightNumber", flightNumber);
         if (!airline.isEmpty()) filter.addProperty("airline", airline);
+        if (!status.isEmpty()) filter.addProperty("status", status);
         var request = obj("filter", filter, "offset", start, "limit", PAGE_SIZE);
         var selected = selection();
         String selectedId = selected == null ? "" : str(selected, "flightId");
@@ -185,6 +248,7 @@ final class FlightAdministration {
             activeDate = date;
             activeFlightNumber = flightNumber;
             activeAirline = airline;
+            activeStatus = status;
             Ui.model(flights, COLUMNS, displayed.stream().map(flight -> new Object[]{
                 str(flight, "flightNumber"),
                 str(flight, "airline"),
@@ -249,11 +313,16 @@ final class FlightAdministration {
 
     private void populateAirlineFilter() {
         String current = selectedAirlineFilter();
-        var model = new DefaultComboBoxModel<String>();
-        model.addElement("All");
-        for (String code : airlineCodes) model.addElement(code);
-        airlineFilter.setModel(model);
-        airlineFilter.setSelectedItem(current.isEmpty() ? "All" : current);
+        updatingFilters = true;
+        try {
+            var model = new DefaultComboBoxModel<String>();
+            model.addElement("All");
+            for (String code : airlineCodes) model.addElement(code);
+            airlineFilter.setModel(model);
+            airlineFilter.setSelectedItem(current.isEmpty() ? "All" : current);
+        } finally {
+            updatingFilters = false;
+        }
     }
 
     private void details() {
@@ -290,9 +359,8 @@ final class FlightAdministration {
         String id = str(flight, "flightId");
         var dialog = new JDialog(window.frame, "Cancel flight", Dialog.ModalityType.APPLICATION_MODAL);
         var reason = Ui.text("", 32);
-        var close = Ui.button("Back", dialog::dispose);
-        var confirm = new JButton("Confirm cancellation");
-        confirm.setFont(Ui.FONT);
+        var close = Ui.navButton("Back", dialog::dispose);
+        var confirm = Ui.dangerButton("Confirm cancellation", () -> {});
         confirm.addActionListener(event -> {
             String text = reason.getText().strip();
             if (text.isEmpty() || text.getBytes(StandardCharsets.UTF_8).length > 200) {
@@ -301,27 +369,41 @@ final class FlightAdministration {
             }
             save(dialog, confirm, close, "CANCEL_FLIGHT", obj("flightId", id, "reason", text), reply -> {
                 result.setText(str(flight, "flightNumber") + " cancelled · " + num(reply, "affectedBookings") + " affected bookings");
-                load(offset, activeDate, activeFlightNumber, activeAirline);
+                load(offset, activeDate, activeFlightNumber, activeAirline, activeStatus);
             });
         });
         long affectedBookings = num(impact, "affectedBookings");
         long affectedTickets = num(impact, "affectedTickets");
         long affectedCoupons = num(impact, "affectedCoupons");
         long estimatedRefund = num(impact, "estimatedRefund");
-        var warning = new JLabel(affectedBookings == 0
+        var warning = new JTextArea(affectedBookings == 0
             ? "No active bookings will be affected by cancelling this flight."
             : "Cancelling will refund " + affectedCoupons + " open coupon(s) across "
                 + affectedBookings + " booking(s) and " + affectedTickets + " ticket(s).");
-        warning.setForeground(affectedBookings == 0 ? new Color(40, 100, 60) : new Color(140, 40, 40));
+        warning.setEditable(false);
+        warning.setLineWrap(true);
+        warning.setWrapStyleWord(true);
+        warning.setFont(Ui.FONT.deriveFont(Font.BOLD, 13f));
+        warning.setForeground(affectedBookings == 0 ? new Color(20, 108, 56) : new Color(160, 35, 35));
+        warning.setBackground(affectedBookings == 0 ? new Color(220, 245, 229) : new Color(252, 226, 226));
+        warning.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(affectedBookings == 0 ? new Color(134, 239, 172) : new Color(252, 165, 165)),
+            BorderFactory.createEmptyBorder(8, 12, 8, 12)));
+        var statusWrap = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
+        statusWrap.setOpaque(false);
+        statusWrap.add(Ui.statusBadge(str(flight, "status")));
         var form = Ui.form(
             "Flight", new JLabel(str(flight, "flightNumber") + " · " + route(flight)),
             "Departure", new JLabel(formatTime(str(flight, "departTime"))),
-            "Status", new JLabel(str(flight, "status")),
+            "Status", statusWrap,
             "Affected bookings", new JLabel(Long.toString(affectedBookings)),
             "Affected tickets", new JLabel(Long.toString(affectedTickets)),
+            "Affected coupons", new JLabel(Long.toString(affectedCoupons)),
             "Estimated refund", new JLabel(vnd(estimatedRefund)),
             "Reason", reason);
-        showDialog(dialog, Ui.stack(warning, Box.createVerticalStrut(6), form), confirm, close);
+        form.setOpaque(false);
+        dialog.setMinimumSize(new Dimension(560, 380));
+        showDialog(dialog, Ui.stack(warning, Box.createVerticalStrut(10), Ui.card(form)), confirm, close);
         SwingUtilities.invokeLater(reason::requestFocusInWindow);
     }
 
@@ -329,8 +411,7 @@ final class FlightAdministration {
         var airline = Ui.text(str(flight, "airline"), 10);
         var number = Ui.text(str(flight, "flightNumber"), 12);
         var date = new DateField(str(flight, "operatingDate"), 10);
-        var note = Ui.text(str(flight, "airlineNote"), 38);
-        var status = new JComboBox<>(new String[]{"SCHEDULED", "BOARDING", "DEPARTED", "LANDED"});
+        var status = new JComboBox<>(new String[]{"SCHEDULED", "DELAYED"});
         status.setSelectedItem(str(flight, "status"));
         airline.setEditable(false);
         number.setEditable(false);
@@ -363,6 +444,9 @@ final class FlightAdministration {
         });
 
         var fare = new Editor(false, 72, new String[]{"Origin", "Destination", "Class", "Seats", "Fare VND"}, null);
+        fare.table.setRowHeight(30);
+        int[] fareWidths = {90, 95, 115, 85, 140};
+        for (int i = 0; i < fareWidths.length; i++) fare.table.getColumnModel().getColumn(i).setPreferredWidth(fareWidths[i]);
         applyAirportEditor(fare.table, 0);
         applyAirportEditor(fare.table, 1);
         fare.table.getColumnModel().getColumn(2).setCellEditor(new DefaultCellEditor(new JComboBox<>(CABINS)));
@@ -373,53 +457,35 @@ final class FlightAdministration {
             return new Object[]{from, to, "", "", ""};
         });
 
-        var baggage = new Editor(false, 16, new String[]{"Weight kg", "Price VND"}, null);
-        var extras = new Editor(false, 16, new String[]{"Code", "Service", "Price VND"}, null);
-
         for (var item : rows(flight, "legs"))
             leg.add(str(item, "origin"), str(item, "destination"), str(item, "departTime"), str(item, "arriveTime"));
         for (var item : rows(flight, "segmentFares"))
             fare.add(str(item, "origin"), str(item, "destination"), str(item, "classType"),
                 num(item, "seatCount"), num(item, "price"));
-        for (var item : rows(flight, "baggageOptions"))
-            baggage.add(num(item, "weightKg"), num(item, "price"));
-        for (var item : rows(flight, "extraServiceOptions"))
-            extras.add(str(item, "code"), str(item, "name"), num(item, "price"));
 
         tabs.addTab("Journey", leg.panel);
         tabs.addTab("Segment fares", fare.panel);
-        tabs.addTab("Baggage", baggage.panel);
-        tabs.addTab("Extra services", extras.panel);
 
         var form = Ui.form(
             "Airline", airline,
             "Flight number", number,
             "Operating date", date,
-            "Status", status,
-            "Airline note (shared)", note);
+            "Status", status);
         var dialog = new JDialog(window.frame, "Update flight · " + str(flight, "flightNumber"),
             Dialog.ModalityType.APPLICATION_MODAL);
-        var close = Ui.button("Close", dialog::dispose);
-        var submit = new JButton("Save");
-        submit.setFont(Ui.FONT);
+        var close = Ui.navButton("Close", dialog::dispose);
+        var submit = Ui.primaryButton("Save", () -> {});
         submit.addActionListener(event -> {
             try {
-                if (!leg.finish() || !fare.finish() || !baggage.finish() || !extras.finish()) {
+                if (!leg.finish() || !fare.finish()) {
                     throw new IllegalArgumentException("Finish editing the current table cell.");
                 }
                 var request = obj("flightId", str(flight, "flightId"));
                 if (!str(flight, "status").equals(status.getSelectedItem())) {
                     request.addProperty("status", (String) status.getSelectedItem());
                 }
-                var text = note.getText().strip();
-                String earlier = str(flight, "airlineNote");
-                if (!text.equals(earlier)) {
-                    request.add("airlineNote", obj("value", text.isEmpty() ? null : text).get("value"));
-                }
                 if (leg.included()) request.add("legs", legs(leg));
                 if (fare.included()) request.add("segmentFares", fares(fare));
-                if (baggage.included()) request.add("baggageOptions", baggage(baggage));
-                if (extras.included()) request.add("extraServiceOptions", services(extras));
                 if (request.size() == 1) {
                     dialog.dispose();
                     return;
@@ -427,7 +493,7 @@ final class FlightAdministration {
                 save(dialog, submit, close, "UPDATE_FLIGHT", request, reply -> {
                     var saved = child(reply, "flight");
                     result.setText(str(saved, "flightNumber") + " · " + route(saved) + " · " + str(saved, "status"));
-                    load(offset, activeDate, activeFlightNumber, activeAirline);
+                    load(offset, activeDate, activeFlightNumber, activeAirline, activeStatus);
                 });
             } catch (IllegalArgumentException error) {
                 Ui.error(dialog, error.getMessage());
@@ -467,6 +533,7 @@ final class FlightAdministration {
         dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         dialog.setContentPane(Ui.page(null, body, Ui.row(submit, close)));
         dialog.getRootPane().setDefaultButton(submit);
+        Ui.escapeToClose(dialog, close);
         dialog.pack();
         dialog.setLocationRelativeTo(window.frame);
         dialog.setVisible(true);
@@ -514,34 +581,6 @@ final class FlightAdministration {
             values.add(obj("origin", from, "destination", to, "classType", cabin,
                 "seatCount", amount(row.get(3), label + " seat count"),
                 "price", amount(row.get(4), label + " fare")));
-        }
-        return values;
-    }
-
-    private static JsonArray baggage(Editor grid) {
-        var values = new JsonArray();
-        var rows = grid.values();
-        for (int i = 0; i < rows.size(); i++) {
-            var row = rows.get(i);
-            String label = "Baggage row " + (i + 1);
-            values.add(obj("weightKg", amount(row.get(0), label + " weight"),
-                "price", amount(row.get(1), label + " price")));
-        }
-        return values;
-    }
-
-    private static JsonArray services(Editor grid) {
-        var values = new JsonArray();
-        var rows = grid.values();
-        for (int i = 0; i < rows.size(); i++) {
-            var row = rows.get(i);
-            String label = "Service row " + (i + 1);
-            String code = upper(row.get(0));
-            if (code.isEmpty() || row.get(1).isEmpty()) {
-                throw new IllegalArgumentException(label + ": enter both service code and name.");
-            }
-            values.add(obj("code", code, "name", row.get(1),
-                "price", amount(row.get(2), label + " price")));
         }
         return values;
     }

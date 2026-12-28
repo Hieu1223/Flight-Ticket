@@ -7,7 +7,7 @@
 - **Session and notifications** [CONNECT](#connect), [REGISTER](#register), [LOGIN](#login), [KEEPALIVE](#keepalive), [NOTIFICATION_SUB](#notification_sub)
 - **Flight catalog and search** [LIST_AIRPORTS](#list_airports), [SEARCH_FLIGHTS](#search_flights), [GET_FLIGHT_STATS](#get_flight_stats), [GET_FLIGHT](#get_flight)
 - **Bookings** [RESERVE_BOOKING](#reserve_booking), [GET_BOOKING](#get_booking), [LIST_BOOKINGS](#list_bookings)
-- **Ticketing and balance** [LIST_TICKETS](#list_tickets), [CANCEL_TICKET](#cancel_ticket), [CHANGE_TICKET](#change_ticket), [GET_BALANCE](#get_balance), [GET_TRANSACTION_HISTORY](#get_transaction_history)
+- **Ticketing and balance** [LIST_TICKETS](#list_tickets), [GET_TICKET](#get_ticket), [CANCEL_TICKET](#cancel_ticket), [CHANGE_TICKET](#change_ticket), [GET_BALANCE](#get_balance), [GET_TRANSACTION_HISTORY](#get_transaction_history)
 - **Flight administration** [LIST_FLIGHTS](#list_flights), [GET_ADMIN_FLIGHT](#get_admin_flight), [CREATE_FLIGHT](#create_flight), [UPDATE_FLIGHT](#update_flight), [CANCEL_FLIGHT](#cancel_flight)
 
 ## Shared conventions
@@ -44,10 +44,10 @@ First request on a socket. Create a guest session or resume the existing session
 
 ```json
 {
+  "handler": "RESPONSE",
   "requestId": "c-1",
   "sessionId": "s-77e0",
-  "code": 200,
-  "maxOutstandingCommands": 16
+  "code": 200
 }
 ```
 
@@ -55,7 +55,7 @@ First request on a socket. Create a guest session or resume the existing session
 
 ```json
 {
-  "type": "CONNECT",
+  "handler": "CONNECT",
   "requestId": "c-8",
   "sessionId": "s-77e0",
   "lastProcessedSeq": 12
@@ -66,10 +66,10 @@ First request on a socket. Create a guest session or resume the existing session
 
 ```json
 {
+  "handler": "RESPONSE",
   "requestId": "c-8",
   "sessionId": "s-77e0",
-  "code": 200,
-  "maxOutstandingCommands": 16
+  "code": 200
 }
 ```
 
@@ -101,8 +101,8 @@ Create an account and authenticate the current session.
   "sessionId": "s-77e0",
   "seq": 1,
   "code": 200,
-  "userId": "u-5684c31060f74af8",
   "username": "wire_traveler",
+  "admin": false,
   "balance": 100000000
 }
 ```
@@ -134,8 +134,8 @@ Authenticate the current session.
   "sessionId": "s-77e0",
   "seq": 1,
   "code": 200,
-  "userId": "u-5684c31060f74af8",
   "username": "wire_traveler",
+  "admin": false,
   "balance": 100000000
 }
 ```
@@ -231,15 +231,11 @@ List airports ordered by IATA code.
   "airports": [
     {
       "iataCode": "HAN",
-      "name": "Noi Bai International Airport",
-      "city": "Hanoi",
-      "country": "Vietnam"
+      "city": "Hanoi"
     },
     {
       "iataCode": "LAX",
-      "name": "Los Angeles International Airport",
-      "city": "Los Angeles",
-      "country": "United States"
+      "city": "Los Angeles"
     }
   ],
   "offset": 0,
@@ -496,8 +492,7 @@ If any step fails, the transaction rolls back. A definitive booking failure retu
       }
     ],
     "contact": {
-      "email": "traveler@example.com",
-      "phone": "+84901234567"
+      "email": "traveler@example.com"
     },
     "flights": [
       {
@@ -528,6 +523,7 @@ If any step fails, the transaction rolls back. A definitive booking failure retu
   "seq": 6,
   "code": 200,
   "bookingId": "ABC123",
+  "ticketNumbers": ["7381234567890"],
   "status": "CONFIRMED",
   "balance": 66200000,
   "transaction": {
@@ -554,19 +550,16 @@ If any step fails, the transaction rolls back. A definitive booking failure retu
 
 **Access** · Customer
 
-Get the authoritative stored booking and its tickets. The offset and limit apply to the tickets only. Ticket pages are ordered by ticket number. The stored booking includes the passengers' selected add-ons and their frozen unit prices.
+Get the authoritative stored booking and lightweight summaries for its issued tickets (`ticketNumber`, `passenger`, `status`, `total`, `issuedAt`). Use [GET_TICKET](#get_ticket) to fetch a ticket's full coupons and flight details. Booking status is `CONFIRMED`, `PARTIALLY_CANCELLED`, or `CANCELLED`.
 
 **Request**
 
 ```json
 {
-  "type": "GET_BOOKING",
+  "handler": "GET_BOOKING",
   "requestId": "c-8",
-  "sessionId": "s-77e0",
   "lastProcessedSeq": 6,
-  "bookingId": "ABC123",
-  "offset": 0,
-  "limit": 1
+  "bookingId": "ABC123"
 }
 ```
 
@@ -574,44 +567,15 @@ Get the authoritative stored booking and its tickets. The offset and limit apply
 
 ```json
 {
+  "handler": "RESPONSE",
   "requestId": "c-8",
   "sessionId": "s-77e0",
   "seq": 7,
   "code": 200,
   "booking": {
     "bookingId": "ABC123",
-    "userId": "u-5684c31060f74af8",
-    "passengers": [
-      {
-        "fullName": "Nguyen Van A",
-        "birthDate": "1990-04-18",
-        "idNumber": "P1234567",
-        "addOns": [
-          {
-            "flightId": "FL-VN123-1220",
-            "startLeg": 1,
-            "endLeg": 1,
-            "baggage": [
-              {
-                "weightKg": 20,
-                "quantity": 1,
-                "unitPrice": 600000
-              }
-            ],
-            "extraServices": [
-              {
-                "code": "MEAL",
-                "quantity": 1,
-                "unitPrice": 400000
-              }
-            ]
-          }
-        ]
-      }
-    ],
     "contact": {
-      "email": "traveler@example.com",
-      "phone": "+84901234567"
+      "email": "traveler@example.com"
     },
     "flights": [
       {
@@ -625,62 +589,21 @@ Get the authoritative stored booking and its tickets. The offset and limit apply
         "unitPrice": 16400000,
         "status": "CONFIRMED",
         "airline": "VN"
-      },
-      {
-        "flightId": "FL-JL456-1220",
-        "classType": "ECONOMY",
-        "flightNumber": "JL456",
-        "origin": "NRT",
-        "destination": "LAX",
-        "departTime": "2026-12-20T17:30:00+09:00",
-        "arriveTime": "2026-12-20T10:10:00-08:00",
-        "unitPrice": 16400000,
-        "status": "CONFIRMED",
-        "airline": "JL"
       }
     ],
     "status": "CONFIRMED",
-    "total": 33800000,
+    "total": 16400000,
     "createdAt": "2026-12-18T10:00:00+07:00"
   },
   "tickets": [
     {
       "ticketNumber": "7381234567890",
-      "bookingId": "ABC123",
-      "issuedAt": "2026-12-18T10:02:00+07:00",
-      "passenger": {
-        "fullName": "Nguyen Van A",
-        "birthDate": "1990-04-18",
-        "idNumber": "P1234567"
-      },
-      "coupons": [
-        {
-          "sequence": 1,
-          "status": "OPEN",
-          "flight": {
-            "flightId": "FL-VN123-1220",
-            "origin": "HAN",
-            "destination": "NRT",
-            "classType": "ECONOMY",
-            "airline": "VN"
-          }
-        },
-        {
-          "sequence": 2,
-          "status": "OPEN",
-          "flight": {
-            "flightId": "FL-JL456-1220",
-            "origin": "NRT",
-            "destination": "LAX",
-            "classType": "ECONOMY",
-            "airline": "JL"
-          }
-        }
-      ]
+      "passengerName": "Nguyen Van A",
+      "status": "OPEN",
+      "total": 16400000,
+      "issuedAt": "2026-12-18T10:02:00+07:00"
     }
-  ],
-  "offset": 0,
-  "limit": 1
+  ]
 }
 ```
 
@@ -718,6 +641,7 @@ List booking previews with an optional reservation status filter. The preview sh
       "type": "ONEWAY",
       "status": "CONFIRMED",
       "passengerCount": 1,
+      "total": 16400000,
       "createdAt": "2026-12-18T10:00:00+07:00",
       "origin": "HAN",
       "destination": "LAX"
@@ -734,15 +658,14 @@ List booking previews with an optional reservation status filter. The preview sh
 
 **Access** · Customer
 
-List issued tickets with their coupons. This response identifies coupon flights by their published `flightNumber`. Order by newest issuance time and ticket number.
+List lightweight issued ticket summaries matching the Tickets table, ordered by newest issuance time and ticket number. Use [GET_TICKET](#get_ticket) to fetch a ticket's full coupons, passenger details, and contact email.
 
 **Request**
 
 ```json
 {
-  "type": "LIST_TICKETS",
+  "handler": "LIST_TICKETS",
   "requestId": "c-12",
-  "sessionId": "s-77e0",
   "lastProcessedSeq": 10,
   "offset": 0,
   "limit": 1
@@ -753,6 +676,7 @@ List issued tickets with their coupons. This response identifies coupon flights 
 
 ```json
 {
+  "handler": "RESPONSE",
   "requestId": "c-12",
   "sessionId": "s-77e0",
   "seq": 11,
@@ -761,40 +685,91 @@ List issued tickets with their coupons. This response identifies coupon flights 
     {
       "ticketNumber": "7381234567890",
       "bookingId": "ABC123",
-      "issuedAt": "2026-12-18T10:02:00+07:00",
-      "passenger": {
-        "fullName": "Nguyen Van A",
-        "birthDate": "1990-04-18",
-        "idNumber": "P1234567"
-      },
-      "coupons": [
-        {
-          "sequence": 1,
-          "status": "OPEN",
-          "flight": {
-            "flightNumber": "VN123",
-            "origin": "HAN",
-            "destination": "NRT",
-            "classType": "ECONOMY",
-            "airline": "VN"
-          }
-        },
-        {
-          "sequence": 2,
-          "status": "OPEN",
-          "flight": {
-            "flightNumber": "JL456",
-            "origin": "NRT",
-            "destination": "LAX",
-            "classType": "ECONOMY",
-            "airline": "JL"
-          }
-        }
-      ]
+      "passengerName": "Nguyen Van A",
+      "classes": "ECONOMY",
+      "status": "OPEN",
+      "total": 32800000,
+      "issuedAt": "2026-12-18T10:02:00+07:00"
     }
   ],
   "offset": 0,
   "limit": 1
+}
+```
+
+### GET_TICKET
+
+**Access** · Customer
+
+Fetch a single fresh, self-contained ticket by `ticketNumber`. Returns `404 E_TICKET_NOT_FOUND` if the ticket does not exist or belongs to another customer. Uses the exact same `Ticket` schema as [LIST_TICKETS](#list_tickets), including per-ticket `total`, `status` (`OPEN`, `CANCELLED`, `EXPIRED`, `PARTIAL`), `contact`, and full coupon flight schedules and fares.
+
+**Request**
+
+```json
+{
+  "handler": "GET_TICKET",
+  "requestId": "c-12b",
+  "lastProcessedSeq": 11,
+  "ticketNumber": "7381234567890"
+}
+```
+
+**Response**
+
+```json
+{
+  "handler": "RESPONSE",
+  "requestId": "c-12b",
+  "sessionId": "s-77e0",
+  "seq": 12,
+  "code": 200,
+  "ticket": {
+    "ticketNumber": "7381234567890",
+    "bookingId": "ABC123",
+    "issuedAt": "2026-12-18T10:02:00+07:00",
+    "status": "OPEN",
+    "total": 32800000,
+    "contact": {
+      "email": "traveler@example.com"
+    },
+    "passenger": {
+      "fullName": "Nguyen Van A",
+      "birthDate": "1990-04-18",
+      "idNumber": "P1234567"
+    },
+    "coupons": [
+      {
+        "sequence": 1,
+        "status": "OPEN",
+        "unitPrice": 16400000,
+        "flight": {
+          "flightId": "FL-VN123-1220",
+          "flightNumber": "VN123",
+          "airline": "VN",
+          "origin": "HAN",
+          "destination": "NRT",
+          "departTime": "2026-12-20T08:30:00+07:00",
+          "arriveTime": "2026-12-20T15:10:00+09:00",
+          "classType": "ECONOMY"
+        }
+      },
+      {
+        "sequence": 2,
+        "status": "OPEN",
+        "unitPrice": 16400000,
+        "flight": {
+          "flightId": "FL-JL456-1220",
+          "flightNumber": "JL456",
+          "airline": "JL",
+          "origin": "NRT",
+          "destination": "LAX",
+          "departTime": "2026-12-20T17:30:00+09:00",
+          "arriveTime": "2026-12-20T10:10:00-08:00",
+          "classType": "ECONOMY"
+        }
+      }
+    ]
+  }
 }
 ```
 

@@ -56,7 +56,7 @@ final class Connection implements Runnable {
                 return;
             }
             session=bound.session();
-            var reply=obj("handler","RESPONSE","requestId",id,"sessionId",session.id,"code",200,"maxOutstandingCommands",Session.COMMAND_LIMIT);
+            var reply=obj("handler","RESPONSE","requestId",id,"sessionId",session.id,"code",200);
             send(output,reply,frame(reply),false);
             socket.setSoTimeout(0);
             var established=session;

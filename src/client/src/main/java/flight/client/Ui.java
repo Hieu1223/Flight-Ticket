@@ -2,8 +2,14 @@ package flight.client;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 final class Ui {
@@ -11,8 +17,143 @@ final class Ui {
     static final Color PAPER = new Color(246, 248, 252);
     static final Color BLUE = new Color(22, 88, 148);
     static final Font FONT = new Font("Segoe UI", Font.PLAIN, 14);
+    private static final DateTimeFormatter SHORT_DATE_TIME = DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm");
 
     private Ui() {}
+
+    static Color classBackground(String classType) {
+        return switch (classType == null ? "" : classType) {
+            case "FIRST" -> new Color(254, 243, 199);
+            case "BUSINESS" -> new Color(237, 233, 254);
+            case "ECONOMY" -> new Color(224, 242, 254);
+            default -> new Color(226, 232, 240);
+        };
+    }
+
+    static Color classForeground(String classType) {
+        return switch (classType == null ? "" : classType) {
+            case "FIRST" -> new Color(146, 64, 14);
+            case "BUSINESS" -> new Color(91, 33, 182);
+            case "ECONOMY" -> new Color(3, 105, 161);
+            default -> new Color(51, 65, 85);
+        };
+    }
+
+    static Color classAccent(String classType) {
+        return switch (classType == null ? "" : classType) {
+            case "FIRST" -> new Color(146, 64, 14);
+            case "BUSINESS" -> new Color(67, 56, 202);
+            case "ECONOMY" -> new Color(22, 88, 148);
+            default -> INK;
+        };
+    }
+
+    static JLabel classBadge(String classType) {
+        String text = classType == null || classType.isBlank() ? "—" : classType;
+        var badge = new JLabel(text);
+        badge.setOpaque(true);
+        badge.setFont(FONT.deriveFont(Font.BOLD, 11f));
+        badge.setBackground(classBackground(classType));
+        badge.setForeground(classForeground(classType));
+        badge.setBorder(BorderFactory.createEmptyBorder(3, 8, 3, 8));
+        return badge;
+    }
+
+    static Color statusBackground(String status) {
+        return switch (status == null ? "" : status) {
+            case "OPEN", "CONFIRMED", "SCHEDULED", "COMPLETED", "REFUND" -> new Color(220, 245, 229);
+            case "CANCELLED", "FAILED" -> new Color(252, 226, 226);
+            case "DELAYED", "EXPIRED", "PARTIAL", "PARTIALLY_CANCELLED", "PENDING" -> new Color(254, 240, 209);
+            case "BOOKING" -> new Color(224, 242, 254);
+            default -> new Color(226, 232, 240);
+        };
+    }
+
+    static Color statusForeground(String status) {
+        return switch (status == null ? "" : status) {
+            case "OPEN", "CONFIRMED", "SCHEDULED", "COMPLETED", "REFUND" -> new Color(20, 108, 56);
+            case "CANCELLED", "FAILED" -> new Color(160, 35, 35);
+            case "DELAYED", "EXPIRED", "PARTIAL", "PARTIALLY_CANCELLED", "PENDING" -> new Color(145, 92, 10);
+            case "BOOKING" -> new Color(3, 105, 161);
+            default -> new Color(51, 65, 85);
+        };
+    }
+
+    static JLabel statusBadge(String status) {
+        String text = status == null || status.isBlank() ? "—" : status;
+        var badge = new JLabel(text);
+        badge.setOpaque(true);
+        badge.setFont(FONT.deriveFont(Font.BOLD, 11f));
+        badge.setBackground(statusBackground(status));
+        badge.setForeground(statusForeground(status));
+        badge.setBorder(BorderFactory.createEmptyBorder(3, 8, 3, 8));
+        return badge;
+    }
+
+    static DefaultTableCellRenderer statusRenderer() {
+        return new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                           boolean hasFocus, int row, int column) {
+                super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                String text = value == null ? "" : value.toString();
+                setFont(FONT.deriveFont(Font.BOLD, 12.5f));
+                setHorizontalAlignment(SwingConstants.CENTER);
+                if (!isSelected) {
+                    setForeground(statusForeground(text));
+                    setBackground(statusBackground(text));
+                }
+                setBorder(new EmptyBorder(0, 8, 0, 8));
+                return this;
+            }
+        };
+    }
+
+    static DefaultTableCellRenderer classRenderer() {
+        return new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                           boolean hasFocus, int row, int column) {
+                super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                String text = value == null ? "" : value.toString();
+                setFont(FONT.deriveFont(Font.BOLD, 13f));
+                setHorizontalAlignment(SwingConstants.CENTER);
+                if (!isSelected) {
+                    if (text.contains("/")) {
+                        setForeground(INK);
+                        setBackground(table.getBackground());
+                    } else {
+                        setForeground(classForeground(text));
+                        setBackground(classBackground(text));
+                    }
+                }
+                setBorder(new EmptyBorder(0, 8, 0, 8));
+                return this;
+            }
+        };
+    }
+
+    static String formatLocalTime(String iso) {
+        if (iso == null || iso.isBlank()) return "—";
+        try {
+            return OffsetDateTime.parse(iso).toInstant().atZone(ZoneId.systemDefault()).format(SHORT_DATE_TIME);
+        } catch (DateTimeException ignored) {
+            try {
+                return Instant.parse(iso).atZone(ZoneId.systemDefault()).format(SHORT_DATE_TIME);
+            } catch (DateTimeException ignoredAgain) {
+                return iso;
+            }
+        }
+    }
+
+    static String formatFlightTime(String iso) {
+        if (iso == null || iso.isBlank()) return "—";
+        try {
+            return OffsetDateTime.parse(iso).format(SHORT_DATE_TIME);
+        } catch (DateTimeException ignored) {
+            return formatLocalTime(iso);
+        }
+    }
 
     static JPanel row(Component... children) {
         var panel = new JPanel(new FlowLayout(FlowLayout.LEADING, 10, 5));
@@ -61,6 +202,80 @@ final class Ui {
         return panel;
     }
 
+    static DefaultTableCellRenderer alignedRenderer(int horizontalAlignment) {
+        return new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                           boolean hasFocus, int row, int column) {
+                super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                setFont(FONT);
+                setHorizontalAlignment(horizontalAlignment);
+                setBorder(new EmptyBorder(0, 8, 0, 8));
+                return this;
+            }
+        };
+    }
+
+    static DefaultTableCellRenderer rightRenderer() { return alignedRenderer(SwingConstants.RIGHT); }
+
+    static DefaultTableCellRenderer centerRenderer() { return alignedRenderer(SwingConstants.CENTER); }
+
+    static JPanel card(JComponent body) {
+        var panel = new JPanel(new BorderLayout());
+        panel.setOpaque(true);
+        panel.setBackground(Color.WHITE);
+        panel.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(new Color(206, 215, 226)),
+            new EmptyBorder(12, 16, 12, 16)));
+        panel.add(body, BorderLayout.CENTER);
+        return panel;
+    }
+
+    static void escapeToClose(JDialog dialog, JButton closeButton) {
+        dialog.getRootPane().registerKeyboardAction(event -> {
+            if (closeButton == null || closeButton.isEnabled()) dialog.dispose();
+        }, KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0),
+            JComponent.WHEN_IN_FOCUSED_WINDOW);
+    }
+
+    private static JButton solidButton(String label, Color bg, Color hoverBg, Color pressedBg,
+                                       int minWidth, int minHeight, Insets pad, Runnable action) {
+        var button = new JButton(label) {
+            @Override protected void paintComponent(Graphics g) {
+                var g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                var model = getModel();
+                Color fill;
+                if (!isEnabled()) fill = new Color(180, 190, 204);
+                else if (model.isPressed() || model.isArmed()) fill = pressedBg;
+                else if (model.isRollover()) fill = hoverBg;
+                else fill = bg;
+                g2.setColor(fill);
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
+                g2.dispose();
+                super.paintComponent(g);
+            }
+        };
+        button.setFont(FONT.deriveFont(Font.BOLD));
+        button.setForeground(Color.WHITE);
+        button.setOpaque(false);
+        button.setContentAreaFilled(false);
+        button.setBorderPainted(false);
+        button.setFocusPainted(false);
+        button.setRolloverEnabled(true);
+        button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        button.setBorder(new EmptyBorder(pad.top, pad.left, pad.bottom, pad.right));
+        var pref = button.getPreferredSize();
+        button.setPreferredSize(new Dimension(Math.max(minWidth, pref.width), Math.max(minHeight, pref.height)));
+        button.addActionListener(event -> action.run());
+        return button;
+    }
+
+    static JButton dangerButton(String label, Runnable action) {
+        return solidButton(label, new Color(185, 28, 28), new Color(153, 27, 27), new Color(127, 29, 29),
+            130, 36, new Insets(7, 22, 7, 22), action);
+    }
+
     static JButton button(String label, Runnable action) {
         var button = new JButton(label);
         button.setFont(FONT);
@@ -79,16 +294,13 @@ final class Ui {
     }
 
     static JButton primaryButton(String label, Runnable action) {
-        var button = new JButton(label);
-        button.setFont(FONT.deriveFont(Font.BOLD));
-        button.setForeground(Color.WHITE);
-        button.setBackground(BLUE);
-        button.setOpaque(true);
-        button.setMargin(new Insets(7, 22, 7, 22));
-        var pref = button.getPreferredSize();
-        button.setPreferredSize(new Dimension(Math.max(130, pref.width), Math.max(36, pref.height)));
-        button.addActionListener(event -> action.run());
-        return button;
+        return solidButton(label, BLUE, new Color(17, 72, 124), new Color(13, 56, 98),
+            130, 36, new Insets(7, 22, 7, 22), action);
+    }
+
+    static JButton compactPrimaryButton(String label, Runnable action) {
+        return solidButton(label, BLUE, new Color(17, 72, 124), new Color(13, 56, 98),
+            108, 30, new Insets(5, 14, 5, 14), action);
     }
 
     static JButton iconButton(Icon icon, String tooltip, Runnable action) {

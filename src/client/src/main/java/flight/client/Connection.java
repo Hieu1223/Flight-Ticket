@@ -23,7 +23,7 @@ final class Connection implements AutoCloseable {
     private final ScheduledExecutorService maintenance = Executors.newSingleThreadScheduledExecutor(task -> daemon(task, "flight-keepalive"));
     private final String host;
     private final int port;
-    private static final long KEEPALIVE_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(5);
+    private static final long KEEPALIVE_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(30);
     private static final long RECONNECT_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(2);
     private Link link;
     private String session;

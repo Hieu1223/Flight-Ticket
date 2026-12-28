@@ -37,17 +37,19 @@ final class Notifications {
         var payload=notification.deepCopy();
         if(!str(payload,"event").equals("FLIGHT_CHANGED")) return payload;
         if(str(payload,"changeType").equals("FLIGHT_DELAYED")) payload.addProperty("status","DELAYED");
-        for(var field:List.of("orderId","ownerCode","changeType")) payload.remove(field);
-        if(!payload.has("title")) payload.addProperty("title","Flight update");
-        if(!payload.has("message")) {
+        String title=payload.has("title")?str(payload,"title"):"Flight update";
+        String message;
+        if(payload.has("message")) {
+            message=str(payload,"message");
+        } else {
             String status=str(payload,"status");
             String departure=str(payload,"departTime");
             String reason=str(payload,"reason");
-            String message=str(payload,"flightId")+(status.isEmpty()?" updated":" · "+status);
+            message=str(payload,"flightId")+(status.isEmpty()?" updated":" · "+status);
             if(!departure.isEmpty()) message+=" · Departure "+departure;
             if(!reason.isEmpty()) message+=" · "+reason;
-            payload.addProperty("message",message);
         }
-        return payload;
+        String createdAt=payload.has("createdAt")?str(payload,"createdAt"):now().toString();
+        return obj("event","FLIGHT_CHANGED","title",title,"message",message,"createdAt",createdAt);
     }
 }

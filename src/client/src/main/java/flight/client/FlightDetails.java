@@ -4,22 +4,12 @@ import com.google.gson.JsonObject;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
-import java.time.Duration;
-import java.time.OffsetDateTime;
-import java.time.format.DateTimeFormatter;
-import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
 
 import static flight.client.Jsons.*;
 
 final class FlightDetails {
     private static volatile Map<String, String> airlines = Map.of();
-    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
-    private static final DateTimeFormatter DATE_WITH_OFFSET = DateTimeFormatter.ofPattern("dd/MM/uuuu XXX");
-    private static final DateTimeFormatter FLIGHT_TIME = DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm XXX");
-    private static final Color CARD_BORDER = new Color(214, 222, 233);
-    private static final Color MUTED = new Color(82, 99, 122);
 
     private FlightDetails() {}
 
@@ -32,66 +22,60 @@ final class FlightDetails {
         return name == null || name.isBlank() ? code : name;
     }
 
-    static void showSearch(Component parent, JsonObject flight, String origin, String destination,
-                           String selectedCabin, int passengerCount, Consumer<JsonObject> onSelectCabin) {
+    static void showSearch(Component parent, JsonObject flight, JsonObject selectedOffer,
+                           int passengerCount, Runnable onSelect) {
         var owner = SwingUtilities.getWindowAncestor(parent);
         var dialog = new JDialog(owner, "Flight " + str(flight, "flightNumber"), Dialog.ModalityType.APPLICATION_MODAL);
 
-        var body = new JPanel();
-        body.setLayout(new BoxLayout(body, BoxLayout.Y_AXIS));
-        body.setBackground(Ui.PAPER);
-        body.setBorder(new EmptyBorder(14, 16, 14, 16));
+        var body = Ui.stack();
+        body.setBorder(new EmptyBorder(12, 16, 12, 16));
+        body.add(summaryForm(flight, selectedOffer));
 
-        body.add(routeCard(flight, origin, destination));
-        body.add(Box.createVerticalStrut(12));
-
-        var classes = rows(flight, "classes");
-        var chosenHolder = new JsonObject[1];
-        var selectButton = onSelectCabin == null ? null : Ui.primaryButton("Select flight", () -> {
-            if (chosenHolder[0] != null) {
-                dialog.dispose();
-                onSelectCabin.accept(chosenHolder[0]);
-            }
-        });
-        body.add(cabinCard(classes, selectedCabin, passengerCount, onSelectCabin != null, chosen -> {
-            chosenHolder[0] = chosen;
-            if (selectButton != null) {
-                selectButton.setEnabled(chosen != null && num(chosen, "seatCount") >= passengerCount);
-            }
-        }));
-        body.add(Box.createVerticalStrut(12));
-
-        String note = str(flight, "airlineNote");
-        if (!note.isBlank()) {
-            body.add(noteCallout(note));
+        // Journey legs table
+        var legs = rows(flight, "legs");
+        if (!legs.isEmpty()) {
+            body.add(Box.createVerticalStrut(10));
+            body.add(sectionLabel("Journey legs"));
+            body.add(legsScroll(legs));
         }
 
-        var footer = new JPanel(new FlowLayout(FlowLayout.TRAILING, 10, 10));
-        footer.setBackground(Color.WHITE);
-        footer.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, CARD_BORDER));
+        // All cabin classes & fares
+        var classes = rows(flight, "classes");
+        if (!classes.isEmpty()) {
+            body.add(Box.createVerticalStrut(10));
+            body.add(sectionLabel("Cabin classes"));
+            body.add(classesScroll(classes, selectedOffer == null ? "" : str(selectedOffer, "classType"), passengerCount));
+        }
+
+        var footer = new JPanel(new FlowLayout(FlowLayout.TRAILING, 8, 8));
+        footer.setOpaque(false);
         var closeButton = Ui.navButton("Close", dialog::dispose);
-        if (selectButton != null) {
-            footer.add(closeButton);
+        footer.add(closeButton);
+        if (onSelect != null) {
+            var selectButton = Ui.primaryButton("Select", () -> {
+                dialog.dispose();
+                onSelect.run();
+            });
+            boolean enough = selectedOffer == null || num(selectedOffer, "seatCount") >= passengerCount;
+            selectButton.setEnabled(enough);
+            if (!enough) selectButton.setToolTipText("Not enough seats for " + passengerCount + " passenger(s)");
             footer.add(selectButton);
             dialog.getRootPane().setDefaultButton(selectButton);
         } else {
-            footer.add(closeButton);
             dialog.getRootPane().setDefaultButton(closeButton);
         }
 
         var scroll = new JScrollPane(body);
         scroll.setBorder(null);
-        scroll.getVerticalScrollBar().setUnitIncrement(16);
-
         var root = new JPanel(new BorderLayout());
-        root.add(headerBanner(flight), BorderLayout.NORTH);
+        root.setBackground(Ui.PAPER);
         root.add(scroll, BorderLayout.CENTER);
         root.add(footer, BorderLayout.SOUTH);
 
         dialog.setContentPane(root);
+        Ui.escapeToClose(dialog, closeButton);
         dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        dialog.setMinimumSize(new Dimension(620, 440));
-        dialog.setPreferredSize(new Dimension(660, Math.min(640, 260 + body.getPreferredSize().height)));
+        dialog.setMinimumSize(new Dimension(620, 420));
         dialog.pack();
         dialog.setLocationRelativeTo(parent);
         dialog.setVisible(true);
@@ -101,347 +85,175 @@ final class FlightDetails {
         var owner = SwingUtilities.getWindowAncestor(parent);
         var dialog = new JDialog(owner, str(flight, "flightNumber") + " · " + route(flight), Dialog.ModalityType.APPLICATION_MODAL);
 
-        var body = new JPanel();
-        body.setLayout(new BoxLayout(body, BoxLayout.Y_AXIS));
-        body.setBackground(Ui.PAPER);
-        body.setBorder(new EmptyBorder(14, 16, 14, 16));
+        var body = Ui.stack();
+        body.setBorder(new EmptyBorder(12, 16, 12, 16));
+        body.add(summaryForm(flight, null));
 
-        body.add(routeCard(flight, str(flight, "origin"), str(flight, "destination")));
-        body.add(Box.createVerticalStrut(12));
-
-        String[] fares = {"Class", "Available seats", "Fare"};
-        var fareTable = Ui.table(fares);
-        Ui.model(fareTable, fares, rows(flight, "classes").stream().map(row -> new Object[]{
-            str(row, "classType"), num(row, "seatCount"), vnd(num(row, "price"))}).toList());
-        body.add(sectionCard("Cabin & Fares", Ui.tableScroll(fareTable, 110)));
-        body.add(Box.createVerticalStrut(12));
-
-        String note = str(flight, "airlineNote");
-        if (!note.isBlank()) {
-            body.add(noteCallout(note));
+        var legs = rows(flight, "legs");
+        if (!legs.isEmpty()) {
+            body.add(Box.createVerticalStrut(10));
+            body.add(sectionLabel("Journey legs"));
+            body.add(legsScroll(legs));
         }
 
-        var footer = new JPanel(new FlowLayout(FlowLayout.TRAILING, 10, 10));
-        footer.setBackground(Color.WHITE);
-        footer.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, CARD_BORDER));
+        var classes = rows(flight, "classes");
+        if (!classes.isEmpty()) {
+            body.add(Box.createVerticalStrut(10));
+            body.add(sectionLabel("Live availability"));
+            body.add(classesScroll(classes, "", 0));
+        }
+
+        if (flight.has("segmentFares") && flight.get("segmentFares").isJsonArray()) {
+            var segFares = rows(flight, "segmentFares");
+            if (!segFares.isEmpty()) {
+                body.add(Box.createVerticalStrut(10));
+                body.add(sectionLabel("Segment fares"));
+                String[] cols = {"Origin", "Destination", "Class", "Capacity", "Fare"};
+                var table = Ui.table(cols);
+                Ui.model(table, cols, segFares.stream().map(row -> new Object[]{
+                    str(row, "origin"), str(row, "destination"), str(row, "classType"),
+                    num(row, "seatCount"), vnd(num(row, "price"))}).toList());
+                int[] segWidths = {75, 95, 110, 80, 155};
+                for (int i = 0; i < segWidths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(segWidths[i]);
+                table.getColumnModel().getColumn(0).setCellRenderer(Ui.centerRenderer());
+                table.getColumnModel().getColumn(1).setCellRenderer(Ui.centerRenderer());
+                table.getColumnModel().getColumn(2).setCellRenderer(Ui.classRenderer());
+                table.getColumnModel().getColumn(3).setCellRenderer(Ui.rightRenderer());
+                table.getColumnModel().getColumn(4).setCellRenderer(Ui.rightRenderer());
+                var pane = new JScrollPane(table);
+                pane.setPreferredSize(new Dimension(560, Math.min(140, 34 + segFares.size() * 30)));
+                pane.setAlignmentX(Component.LEFT_ALIGNMENT);
+                body.add(pane);
+            }
+        }
+
+        var footer = new JPanel(new FlowLayout(FlowLayout.TRAILING, 8, 8));
+        footer.setOpaque(false);
         var closeButton = Ui.navButton("Close", dialog::dispose);
         footer.add(closeButton);
         dialog.getRootPane().setDefaultButton(closeButton);
 
         var scroll = new JScrollPane(body);
         scroll.setBorder(null);
-        scroll.getVerticalScrollBar().setUnitIncrement(16);
-
         var root = new JPanel(new BorderLayout());
-        root.add(headerBanner(flight), BorderLayout.NORTH);
+        root.setBackground(Ui.PAPER);
         root.add(scroll, BorderLayout.CENTER);
         root.add(footer, BorderLayout.SOUTH);
 
         dialog.setContentPane(root);
+        Ui.escapeToClose(dialog, closeButton);
         dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        dialog.setMinimumSize(new Dimension(680, 460));
-        dialog.setPreferredSize(new Dimension(720, Math.min(680, 260 + body.getPreferredSize().height)));
+        dialog.setMinimumSize(new Dimension(640, 460));
         dialog.pack();
         dialog.setLocationRelativeTo(parent);
         dialog.setVisible(true);
     }
 
-    private static JPanel headerBanner(JsonObject flight) {
-        var banner = new JPanel(new BorderLayout(12, 0));
-        banner.setBackground(Ui.INK);
-        banner.setBorder(new EmptyBorder(16, 20, 16, 20));
-
-        var title = new JLabel(airlineName(str(flight, "airline")) + " · " + str(flight, "flightNumber"));
-        title.setFont(Ui.FONT.deriveFont(Font.BOLD, 20f));
-        title.setForeground(Color.WHITE);
-
-        var subtitle = new JLabel("Operating date: " + str(flight, "operatingDate") + "  ·  " + route(flight));
-        subtitle.setFont(Ui.FONT.deriveFont(13f));
-        subtitle.setForeground(new Color(203, 213, 225));
-
-        var left = Ui.stack(title, Box.createVerticalStrut(3), subtitle);
-        banner.add(left, BorderLayout.WEST);
-
-        String statusText = str(flight, "status");
-        if (!statusText.isBlank()) {
-            var badge = new JLabel(statusText, SwingConstants.CENTER);
-            badge.setOpaque(true);
-            badge.setFont(Ui.FONT.deriveFont(Font.BOLD, 12f));
-            badge.setBorder(new EmptyBorder(5, 12, 5, 12));
-            switch (statusText) {
-                case "SCHEDULED" -> {
-                    badge.setBackground(new Color(220, 252, 231));
-                    badge.setForeground(new Color(21, 128, 61));
-                }
-                case "CANCELLED" -> {
-                    badge.setBackground(new Color(254, 226, 226));
-                    badge.setForeground(new Color(185, 28, 28));
-                }
-                case "BOARDING", "DELAYED" -> {
-                    badge.setBackground(new Color(254, 243, 199));
-                    badge.setForeground(new Color(180, 83, 9));
-                }
-                default -> {
-                    badge.setBackground(new Color(226, 232, 240));
-                    badge.setForeground(new Color(51, 65, 85));
-                }
-            }
-            var wrap = new JPanel(new GridBagLayout());
-            wrap.setOpaque(false);
-            wrap.add(badge);
-            banner.add(wrap, BorderLayout.EAST);
-        }
-        return banner;
-    }
-
-    private static JPanel routeCard(JsonObject flight, String originLabel, String destinationLabel) {
-        var departure = OffsetDateTime.parse(str(flight, "departTime"));
-        var arrival = OffsetDateTime.parse(str(flight, "arriveTime"));
-        long minutes = Duration.between(departure, arrival).toMinutes();
-        var legs = rows(flight, "legs");
-        int stops = Math.max(0, legs.size() - 1);
-
-        var grid = new JPanel(new GridBagLayout());
-        grid.setOpaque(false);
-        var c = new GridBagConstraints();
-        c.fill = GridBagConstraints.HORIZONTAL;
-        c.gridy = 0;
-
-        // Departure block
-        c.gridx = 0;
-        c.weightx = 1;
-        var depCode = new JLabel(str(flight, "origin"));
-        depCode.setFont(Ui.FONT.deriveFont(Font.BOLD, 24f));
-        depCode.setForeground(Ui.INK);
-        var depTime = new JLabel(CLOCK.format(departure));
-        depTime.setFont(Ui.FONT.deriveFont(Font.BOLD, 16f));
-        var depDate = new JLabel(DATE_WITH_OFFSET.format(departure));
-        depDate.setFont(Ui.FONT.deriveFont(12f));
-        depDate.setForeground(MUTED);
-        var depName = new JLabel(originLabel);
-        depName.setFont(Ui.FONT.deriveFont(12f));
-        depName.setForeground(MUTED);
-        grid.add(Ui.stack(depCode, depTime, depDate, depName), c);
-
-        // Duration pill center
-        c.gridx = 1;
-        c.weightx = 0.6;
-        c.insets = new Insets(0, 16, 0, 16);
-        var center = new JPanel();
-        center.setLayout(new BoxLayout(center, BoxLayout.Y_AXIS));
-        center.setOpaque(false);
-        var durText = new JLabel(minutes / 60 + "h " + minutes % 60 + "m", SwingConstants.CENTER);
-        durText.setFont(Ui.FONT.deriveFont(Font.BOLD, 14f));
-        durText.setForeground(Ui.INK);
-        durText.setAlignmentX(Component.CENTER_ALIGNMENT);
-        var stopPill = new JLabel(stops == 0 ? "Nonstop" : stops + (stops == 1 ? " stop" : " stops"), SwingConstants.CENTER);
-        stopPill.setOpaque(true);
-        stopPill.setBackground(new Color(230, 242, 255));
-        stopPill.setForeground(Ui.BLUE);
-        stopPill.setFont(Ui.FONT.deriveFont(Font.BOLD, 12f));
-        stopPill.setBorder(new EmptyBorder(3, 10, 3, 10));
-        stopPill.setAlignmentX(Component.CENTER_ALIGNMENT);
-        var arrow = new JLabel("──────────────▶", SwingConstants.CENTER);
-        arrow.setForeground(new Color(148, 163, 184));
-        arrow.setAlignmentX(Component.CENTER_ALIGNMENT);
-        center.add(durText);
-        center.add(Box.createVerticalStrut(2));
-        center.add(arrow);
-        center.add(Box.createVerticalStrut(4));
-        center.add(stopPill);
-        grid.add(center, c);
-
-        // Arrival block
-        c.gridx = 2;
-        c.weightx = 1;
-        c.insets = new Insets(0, 0, 0, 0);
-        var arrCode = new JLabel(str(flight, "destination"), SwingConstants.RIGHT);
-        arrCode.setFont(Ui.FONT.deriveFont(Font.BOLD, 24f));
-        arrCode.setForeground(Ui.INK);
-        arrCode.setAlignmentX(Component.RIGHT_ALIGNMENT);
-        var arrTime = new JLabel(CLOCK.format(arrival), SwingConstants.RIGHT);
-        arrTime.setFont(Ui.FONT.deriveFont(Font.BOLD, 16f));
-        arrTime.setAlignmentX(Component.RIGHT_ALIGNMENT);
-        var arrDate = new JLabel(DATE_WITH_OFFSET.format(arrival), SwingConstants.RIGHT);
-        arrDate.setFont(Ui.FONT.deriveFont(12f));
-        arrDate.setForeground(MUTED);
-        arrDate.setAlignmentX(Component.RIGHT_ALIGNMENT);
-        var arrName = new JLabel(destinationLabel, SwingConstants.RIGHT);
-        arrName.setFont(Ui.FONT.deriveFont(12f));
-        arrName.setForeground(MUTED);
-        arrName.setAlignmentX(Component.RIGHT_ALIGNMENT);
-        var rightBox = new JPanel();
-        rightBox.setLayout(new BoxLayout(rightBox, BoxLayout.Y_AXIS));
-        rightBox.setOpaque(false);
-        rightBox.add(arrCode);
-        rightBox.add(arrTime);
-        rightBox.add(arrDate);
-        rightBox.add(arrName);
-        grid.add(rightBox, c);
-
-        var content = new JPanel(new BorderLayout(0, 10));
-        content.setOpaque(false);
-        content.add(grid, BorderLayout.CENTER);
-
-        if (legs.size() > 1) {
-            String[] legCols = {"Leg", "Origin", "Destination", "Departure", "Arrival"};
-            var legTable = Ui.table(legCols);
-            Ui.model(legTable, legCols, legs.stream().map(leg -> new Object[]{
-                num(leg, "position"),
-                str(leg, "origin"),
-                str(leg, "destination"),
-                FLIGHT_TIME.format(OffsetDateTime.parse(str(leg, "departTime"))),
-                FLIGHT_TIME.format(OffsetDateTime.parse(str(leg, "arriveTime")))
-            }).toList());
-            var legScroll = new JScrollPane(legTable);
-            legScroll.setPreferredSize(new Dimension(560, Math.min(130, 34 + legs.size() * 30)));
-            content.add(legScroll, BorderLayout.SOUTH);
-        }
-
-        return sectionCard("Route & Schedule", content);
-    }
-
-    private static JPanel cabinCard(List<JsonObject> classes, String selectedCabin, int passengerCount,
-                                    boolean interactive, Consumer<JsonObject> onChanged) {
-        var list = new JPanel();
-        list.setLayout(new BoxLayout(list, BoxLayout.Y_AXIS));
-        list.setOpaque(false);
-
-        if (classes.isEmpty()) {
-            list.add(new JLabel("No seat classes available."));
-            onChanged.accept(null);
-            return sectionCard("Cabin & Seat Class", list);
-        }
-
-        JsonObject initial = null;
-        if (!selectedCabin.isBlank()) {
-            for (var offer : classes) {
-                if (selectedCabin.equals(str(offer, "classType"))) {
-                    initial = offer;
-                    break;
-                }
-            }
-        }
-        if (initial == null) {
-            for (var offer : classes) {
-                if (num(offer, "seatCount") >= passengerCount) {
-                    initial = offer;
-                    break;
-                }
-            }
-        }
-        if (initial == null) initial = classes.get(0);
-
-        var group = new ButtonGroup();
-        for (int i = 0; i < classes.size(); i++) {
-            var offer = classes.get(i);
-            String cabinName = str(offer, "classType");
-            long seats = num(offer, "seatCount");
-            long price = num(offer, "price");
-            boolean enough = seats >= passengerCount;
-            boolean picked = offer == initial;
-
-            var rowPanel = new JPanel(new BorderLayout(12, 0));
-            rowPanel.setOpaque(true);
-            rowPanel.setBackground(picked ? new Color(230, 242, 255) : Color.WHITE);
-            rowPanel.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(picked ? Ui.BLUE : CARD_BORDER, picked ? 2 : 1),
-                new EmptyBorder(10, 12, 10, 12)));
-
-            var leftText = new JLabel(cabinName + (enough ? "" : " (insufficient seats)"));
-            leftText.setFont(Ui.FONT.deriveFont(Font.BOLD, 14f));
-            leftText.setForeground(enough ? Ui.INK : Color.GRAY);
-
-            var right = new JPanel(new FlowLayout(FlowLayout.TRAILING, 14, 0));
-            right.setOpaque(false);
-            var seatLabel = new JLabel(seats + (seats == 1 ? " seat left" : " seats left"));
-            seatLabel.setFont(Ui.FONT.deriveFont(13f));
-            seatLabel.setForeground(enough ? MUTED : new Color(185, 28, 28));
-            var priceLabel = new JLabel(vnd(price));
-            priceLabel.setFont(Ui.FONT.deriveFont(Font.BOLD, 15f));
-            priceLabel.setForeground(enough ? Ui.BLUE : Color.GRAY);
-            right.add(seatLabel);
-            right.add(priceLabel);
-
-            if (interactive) {
-                var radio = new JRadioButton(cabinName, picked);
-                radio.setFont(Ui.FONT.deriveFont(Font.BOLD, 14f));
-                radio.setForeground(enough ? Ui.INK : Color.GRAY);
-                radio.setOpaque(false);
-                if (!enough) radio.setText(cabinName + " (insufficient seats)");
-                group.add(radio);
-                radio.addActionListener(event -> {
-                    highlightRows(list, rowPanel);
-                    onChanged.accept(offer);
-                });
-                rowPanel.addMouseListener(new java.awt.event.MouseAdapter() {
-                    @Override public void mouseClicked(java.awt.event.MouseEvent e) {
-                        radio.doClick();
-                    }
-                });
-                rowPanel.add(radio, BorderLayout.WEST);
-            } else {
-                rowPanel.add(leftText, BorderLayout.WEST);
-            }
-            rowPanel.add(right, BorderLayout.EAST);
-            rowPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
-            rowPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, rowPanel.getPreferredSize().height + 6));
-            list.add(rowPanel);
-            if (i < classes.size() - 1) list.add(Box.createVerticalStrut(8));
-        }
-
-        onChanged.accept(initial);
-        return sectionCard("Cabin & Seat Class", list);
-    }
-
-    private static void highlightRows(JPanel container, JPanel active) {
-        for (var comp : container.getComponents()) {
-            if (comp instanceof JPanel row) {
-                boolean selected = row == active;
-                row.setBackground(selected ? new Color(230, 242, 255) : Color.WHITE);
-                row.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(selected ? Ui.BLUE : CARD_BORDER, selected ? 2 : 1),
-                    new EmptyBorder(10, 12, 10, 12)));
-            }
-        }
-        container.revalidate();
-        container.repaint();
-    }
-
-    private static JPanel noteCallout(String note) {
-        var panel = new JPanel(new BorderLayout(8, 0));
-        panel.setBackground(new Color(239, 246, 255));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(new Color(147, 197, 253)),
-            new EmptyBorder(10, 14, 10, 14)));
-        var heading = new JLabel("Airline note");
-        heading.setFont(Ui.FONT.deriveFont(Font.BOLD, 13f));
-        heading.setForeground(Ui.BLUE);
-        var text = new JTextArea(note);
-        text.setEditable(false);
-        text.setOpaque(false);
-        text.setLineWrap(true);
-        text.setWrapStyleWord(true);
-        text.setFont(Ui.FONT.deriveFont(13f));
-        text.setForeground(Ui.INK);
-        text.setBorder(null);
-        panel.add(Ui.stack(heading, Box.createVerticalStrut(4), text), BorderLayout.CENTER);
-        panel.setAlignmentX(Component.LEFT_ALIGNMENT);
-        return panel;
-    }
-
-    private static JPanel sectionCard(String heading, Component content) {
-        var card = new JPanel(new BorderLayout(0, 8));
-        card.setBackground(Color.WHITE);
-        card.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(CARD_BORDER),
-            new EmptyBorder(12, 14, 12, 14)));
-        var label = new JLabel(heading);
+    private static JLabel sectionLabel(String text) {
+        var label = new JLabel(text);
         label.setFont(Ui.FONT.deriveFont(Font.BOLD, 13f));
-        label.setForeground(MUTED);
-        card.add(label, BorderLayout.NORTH);
-        card.add(content, BorderLayout.CENTER);
-        card.setAlignmentX(Component.LEFT_ALIGNMENT);
-        return card;
+        label.setForeground(Ui.INK);
+        label.setBorder(new EmptyBorder(0, 0, 4, 0));
+        label.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return label;
+    }
+
+    private static JScrollPane legsScroll(java.util.List<JsonObject> legs) {
+        String[] cols = {"Leg", "Origin", "Destination", "Departure", "Arrival"};
+        var table = Ui.table(cols);
+        Ui.model(table, cols, legs.stream().map(leg -> new Object[]{
+            num(leg, "position"), str(leg, "origin"), str(leg, "destination"),
+            Ui.formatFlightTime(str(leg, "departTime")), Ui.formatFlightTime(str(leg, "arriveTime"))}).toList());
+        int[] widths = {48, 72, 92, 155, 155};
+        for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+        table.getColumnModel().getColumn(0).setCellRenderer(Ui.centerRenderer());
+        table.getColumnModel().getColumn(1).setCellRenderer(Ui.centerRenderer());
+        table.getColumnModel().getColumn(2).setCellRenderer(Ui.centerRenderer());
+        table.getColumnModel().getColumn(3).setCellRenderer(Ui.centerRenderer());
+        table.getColumnModel().getColumn(4).setCellRenderer(Ui.centerRenderer());
+        var pane = new JScrollPane(table);
+        pane.setPreferredSize(new Dimension(560, Math.min(130, 34 + legs.size() * 30)));
+        pane.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return pane;
+    }
+
+    private static JScrollPane classesScroll(java.util.List<JsonObject> classes, String highlightCabin, int minSeats) {
+        String[] cols = {"Class", "Seats", "Fare"};
+        var table = Ui.table(cols);
+        Ui.model(table, cols, classes.stream().map(row -> new Object[]{
+            str(row, "classType"), num(row, "seatCount"), vnd(num(row, "price"))}).toList());
+        int[] widths = {140, 90, 180};
+        for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+        table.getColumnModel().getColumn(0).setCellRenderer(Ui.classRenderer());
+        table.getColumnModel().getColumn(1).setCellRenderer(new javax.swing.table.DefaultTableCellRenderer() {
+            @Override public Component getTableCellRendererComponent(JTable t, Object value, boolean isSelected,
+                                                                     boolean hasFocus, int row, int column) {
+                super.getTableCellRendererComponent(t, value, isSelected, hasFocus, row, column);
+                setHorizontalAlignment(SwingConstants.RIGHT);
+                setBorder(new EmptyBorder(0, 8, 0, 8));
+                long count = value instanceof Number n ? n.longValue() : 0;
+                if (!isSelected && minSeats > 0 && count < minSeats) {
+                    setForeground(new Color(185, 28, 28));
+                    setFont(Ui.FONT.deriveFont(Font.BOLD));
+                } else {
+                    setForeground(isSelected ? t.getSelectionForeground() : Ui.INK);
+                    setFont(Ui.FONT);
+                }
+                return this;
+            }
+        });
+        table.getColumnModel().getColumn(2).setCellRenderer(Ui.rightRenderer());
+        if (!highlightCabin.isBlank()) {
+            for (int i = 0; i < classes.size(); i++) {
+                if (highlightCabin.equals(str(classes.get(i), "classType"))) {
+                    table.setRowSelectionInterval(i, i);
+                    break;
+                }
+            }
+        }
+        var pane = new JScrollPane(table);
+        pane.setPreferredSize(new Dimension(560, Math.min(125, 34 + classes.size() * 30)));
+        pane.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return pane;
+    }
+
+    private static JPanel summaryForm(JsonObject flight, JsonObject selectedOffer) {
+        var fields = new java.util.ArrayList<Object>();
+        fields.add("Airline");
+        fields.add(new JLabel(airlineName(str(flight, "airline"))));
+        fields.add("Flight");
+        fields.add(new JLabel(str(flight, "flightNumber")));
+        fields.add("Operating date");
+        fields.add(new JLabel(str(flight, "operatingDate")));
+        fields.add("Route");
+        fields.add(new JLabel(route(flight)));
+        fields.add("Departure");
+        fields.add(new JLabel(Ui.formatFlightTime(str(flight, "departTime"))));
+        fields.add("Arrival");
+        fields.add(new JLabel(Ui.formatFlightTime(str(flight, "arriveTime"))));
+        var statusWrap = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
+        statusWrap.setOpaque(false);
+        statusWrap.add(Ui.statusBadge(str(flight, "status")));
+        fields.add("Status");
+        fields.add(statusWrap);
+        if (selectedOffer != null) {
+            var cabin = str(selectedOffer, "classType");
+            var info = new JLabel(vnd(num(selectedOffer, "price")) + "  (" + num(selectedOffer, "seatCount") + " seats)");
+            info.setFont(Ui.FONT.deriveFont(Font.BOLD));
+            var row = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 0));
+            row.setOpaque(false);
+            row.add(Ui.classBadge(cabin));
+            row.add(info);
+            fields.add("Selected class");
+            fields.add(row);
+        }
+        var form = Ui.form(fields.toArray());
+        form.setOpaque(true);
+        form.setBackground(Color.WHITE);
+        form.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(new Color(214, 222, 233)),
+            new EmptyBorder(8, 12, 8, 12)));
+        form.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return form;
     }
 }
