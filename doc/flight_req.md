@@ -35,15 +35,12 @@ RESERVE_BOOKING -> reserve seats + debit balance + issue tickets
 |---|---|
 | Airport | `iataCode`, `name`, `city`, `country` |
 | Airline | Published airline `code` and optional `note` |
-| Flight | `flightId`, `airline`, `flightNumber`, `operatingDate`, `status`, ordered `legs`, `segmentFares`, `baggageOptions`, `extraServiceOptions` |
+| Flight | `flightId`, `airline`, `flightNumber`, `operatingDate`, `status`, ordered `legs`, `segmentFares` |
 | FlightLeg | `position`, `origin`, `destination`, `departTime`, `arriveTime` |
 | SegmentFare | `origin`, `destination`, `classType`, `seatCount`, `price` |
 | Booking | `bookingId`, `userId`, `passengers`, `contact`, `flights`, `status`, `total`, `createdAt` |
 | Passenger | `fullName`, `birthDate`, `idNumber` |
-| booking passenger | Passenger details and optional `addOns` for that passenger's flight selections. |
-| Flight add-ons | `flightId`, `startLeg`, `endLeg`, `baggage`, `extraServices` |
-| Baggage option | `weightKg` allowance per bag and `price` per bag. |
-| Extra service option | Service `code`, `name`, and `price` per unit. |
+| booking passenger | Passenger details for that booking. |
 | Contact | `email`, `phone` |
 | BookedFlight | `flightId`, `classType`, `airline`, `flightNumber`, `origin`, `destination`, `departTime`, `arriveTime`, `unitPrice`, `status` |
 | Ticket | `ticketNumber`, `bookingId`, `passenger` (full passenger details), `issuedAt`, `coupons` |
@@ -56,7 +53,7 @@ IDs are strings. The server assigns booking IDs and 13-digit ticket numbers. Pos
 1. Airports and flights come from the airline catalog. Search takes a route and optionally one departure date and an airline. It returns a flat list of scheduled flight previews for that route. To find return flights, the client swaps the airports and searches separately. The client uses flight details to prepare its booking.
 2. A booking contains one or more flights in travel order. Consecutive flights must connect in time and location. Each passenger in the booking shares the same flight list. The service validates connection times. LIST_BOOKINGS derives the preview type from the ordered flights. The preview is RETURN if the last flight ends at the first flight's origin, and ONEWAY otherwise.
 3. The client submits one complete editable booking draft in `RESERVE_BOOKING`. The request includes every passenger, contact details, and the ordered `flights` list. Each selection supplies `flightId`, `startLeg`, `endLeg`, and `classType`. The leg values are inclusive, one-based positions on the same flight. The origin comes from the start leg and the destination from the end leg. The session identifies the owner.
-4. The server validates the selected leg positions and route, then checks the itinerary, catalog fares, inventory, and customer balance. It assigns the booking ID and calculates the total fares and selected add-on prices for all passengers.
+4. The server validates the selected leg positions and route, then checks the itinerary, catalog fares, inventory, and customer balance. It assigns the booking ID and calculates the total fares for all passengers.
 5. In one transaction, the server reserves the seats, debits the balance, saves the booking, and issues one ticket per passenger. It returns CONFIRMED only after all steps commit.
 6. If any step fails, the transaction rolls back. The server returns FAILED with an error. The attempt has no valid booking, seat allocation, debit, or ticket.
 7. The booking uses a customer-scoped idempotency key. An identical retry recovers the original outcome without a second debit or ticket issuance. A different request with the same key is rejected.
@@ -65,12 +62,9 @@ IDs are strings. The server assigns booking IDs and 13-digit ticket numbers. Pos
 
 GET_FLIGHT_STATS uses the same filter and matching flights as search. It computes statistics over the full matching set for airfare by class, elapsed travel time, and intermediate stops. The client chooses MIN, MAX, or AVERAGE and may select the metrics. Each result contains the computed value for the metric and, for airfare, its class. An average counts one value per matching flight in the metric or fare class.
 
-## Baggage and extra services
+## Airline catalog notes
 
-- The airline catalog publishes prepaid baggage allowances and extra services per flight through GET_FLIGHT. SEARCH_FLIGHTS shows airfare in its class prices.
-- Each booking passenger can specify optional add-ons for a selected flight and leg range. A baggage selection includes allowance weight in kilograms and quantity. An extra service selection includes its code and quantity.
-- The server validates the options and prices, freezes each selected add-on's unit price, and charges the fare and add-on total in RESERVE_BOOKING. Add-ons are part of the purchase record. Refund eligibility follows the applicable fare and add-on policies.
-- The flight's airline code is catalog data. The client may include it on a selected flight, and the server validates it against the scheduled flight. Its airline's optional note is shown as `airlineNote` only in GET_FLIGHT. It is null when no note exists.
+- The flight's airline code is catalog data. The client may include it on a selected flight, and the server validates it against the scheduled flight.
 
 ## Tickets
 
@@ -84,7 +78,7 @@ An OPEN coupon expires when its booked flight departs from the selected origin. 
 ## Cancellation and disruption
 
 - A customer cancels one passenger's ticket by ticket number. A successful cancellation ends all remaining travel on that ticket. The server applies the cancellation and any refund together using the fare policy and frozen booked flight prices. Expired or already cancelled travel remains in the history.
-- CHANGE_TICKET replaces an entirely unused ticket for the same passenger. The customer selects replacement flights and optional add-ons. The original ticket cancellation, wallet refund, replacement charge, and ticket issuance commit together. If the replacement fails, the original ticket and balance are preserved.
+- CHANGE_TICKET replaces an entirely unused ticket for the same passenger. The customer selects replacement flights. The original ticket cancellation, wallet refund, replacement charge, and ticket issuance commit together. If the replacement fails, the original ticket and balance are preserved.
 - Newly issued ticket codes are sent to the booking contact by email when the server has an SMTP relay. The booking transaction records the email so delivery can retry independently.
 - Cancelling a flight affects bookings that use that service. The service resolves the corresponding reservations and coupons and handles any refund, reaccommodation, or reissue. Inventory on a cancelled flight is unavailable.
 - Cancellation, refund, and inventory restoration are idempotent. The booking and issued tickets remain available as history.

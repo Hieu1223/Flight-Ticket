@@ -313,7 +313,6 @@ final class AccountViews {
             // Coupon section
             var bookingFlights = rows(booking, "flights");
             var coupons = rows(ticket, "coupons");
-            var bookedPassenger = findPassenger(booking, passenger);
             var couponList = new JPanel(new GridBagLayout());
             couponList.setOpaque(false);
             for (int i = 0; i < coupons.size(); i++) {
@@ -327,7 +326,7 @@ final class AccountViews {
                 cc.weightx = 1.0;
                 cc.fill = GridBagConstraints.HORIZONTAL;
                 cc.insets = new Insets(i == 0 ? 0 : 10, 0, 0, 0);
-                couponList.add(couponCard(seq, coupon, flight, segment, bookedPassenger), cc);
+                couponList.add(couponCard(seq, coupon, flight, segment), cc);
             }
             addRow(section("COUPON", couponList), row++);
 
@@ -423,8 +422,7 @@ final class AccountViews {
             return badge;
         }
 
-        private static JPanel couponCard(int seq, JsonObject coupon, JsonObject flight, JsonObject segment,
-                                         JsonObject bookedPassenger) {
+        private static JPanel couponCard(int seq, JsonObject coupon, JsonObject flight, JsonObject segment) {
             var card = new JPanel(new GridBagLayout());
             card.setBackground(Color.WHITE);
             card.setBorder(BorderFactory.createCompoundBorder(
@@ -497,10 +495,6 @@ final class AccountViews {
             times.add(metaItem("ARRIVES", segment.has("arriveTime") ? formatReceiptTime(str(segment, "arriveTime")) : "—", false));
             addCardRow(card, times, 2, 10);
 
-            // Add-ons row
-            String addOns = formatAddOns(bookedPassenger, segment);
-            addCardRow(card, metaItem("ADD-ONS", addOns.isEmpty() ? "None" : addOns, false), 3, 8);
-
             return card;
         }
 
@@ -546,31 +540,6 @@ final class AccountViews {
                 if (child instanceof Container sub) layoutTree(sub);
             }
         }
-    }
-
-    private static JsonObject findPassenger(JsonObject booking, JsonObject target) {
-        String id = str(target, "idNumber");
-        String name = str(target, "fullName");
-        for (var p : rows(booking, "passengers")) {
-            if (id.equals(str(p, "idNumber")) && name.equals(str(p, "fullName"))) return p;
-        }
-        return obj();
-    }
-
-    private static String formatAddOns(JsonObject passenger, JsonObject segment) {
-        String flightId = str(segment, "flightId");
-        if (flightId.isEmpty()) return "";
-        var parts = new java.util.ArrayList<String>();
-        for (var entry : rows(passenger, "addOns")) {
-            if (!flightId.equals(str(entry, "flightId"))) continue;
-            for (var bag : rows(entry, "baggage")) {
-                parts.add("Baggage " + num(bag, "weightKg") + " kg ×" + num(bag, "quantity"));
-            }
-            for (var svc : rows(entry, "extraServices")) {
-                parts.add(str(svc, "code") + " ×" + num(svc, "quantity"));
-            }
-        }
-        return String.join(", ", parts);
     }
 
     private static String formatReceiptTime(String value) {

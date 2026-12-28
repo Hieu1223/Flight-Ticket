@@ -374,7 +374,7 @@ Each result contains `metric` and its computed `value`. Fare results also identi
 
 **Access** · Connected client
 
-Get full scheduled flights for a nonempty list of flight IDs. Each flight includes its ordered journey legs and the same `classes` fare summary as SEARCH_FLIGHTS. Each class's `price` is the sum of the applicable fare amounts for the flight's published route. Legs show the journey and carry no price or inventory fields. Flight details also list `baggageOptions` and `extraServiceOptions` with their prices. Each returned flight includes `airlineNote`, the note for its airline, or null if the airline has none. Only GET_FLIGHT returns this note. The response follows request order. An unknown ID returns E_FLIGHT_NOT_FOUND.
+Get full scheduled flights for a nonempty list of flight IDs. Each flight includes its ordered journey legs and the same `classes` fare summary as SEARCH_FLIGHTS. Each class's `price` is the sum of the applicable fare amounts for the flight's published route. Legs show the journey and carry no price or inventory fields. The response follows request order. An unknown ID returns E_FLIGHT_NOT_FOUND. When called by an admin, each returned flight also includes `segmentFares`.
 
 **Request**
 
@@ -442,8 +442,7 @@ Get full scheduled flights for a nonempty list of flight IDs. Each flight includ
           "name": "Prepaid meal",
           "price": 400000
         }
-      ],
-      "airlineNote": "Prepaid baggage allowances are listed in the baggage options."
+      ]
     }
   ]
 }
@@ -839,7 +838,7 @@ Cancel the ticket identified by `ticketNumber`. If the ticket is eligible for ca
 
 **Access** · Customer
 
-Replace an entirely unused ticket for the same passenger. Supply the new flight selections and optional add-ons. The server uses the original passenger and booking contact, calculates the replacement fare, and applies the refund and wallet charge in one transaction. A failed change preserves the original ticket and balance. Reuse the idempotency key when retrying an unanswered change.
+Replace an entirely unused ticket for the same passenger. Supply the new flight selections. The server uses the original passenger and booking contact, calculates the replacement fare, and applies the refund and wallet charge in one transaction. A failed change preserves the original ticket and balance. Reuse the idempotency key when retrying an unanswered change.
 
 **Request**
 
@@ -1108,7 +1107,7 @@ Create a scheduled flight with its published `airline` code, ordered journey leg
 
 **Access** · Admin
 
-Apply changes to a scheduled flight. Send its ordered `legs` when replacing the displayed journey, or `segmentFares` when updating fare and availability entries. Send `baggageOptions` or `extraServiceOptions` to update the offered add-ons. Schedule changes preserve booked snapshots and produce flight-change records for affected users.
+Apply changes to a scheduled flight. Only flights with status `SCHEDULED` are editable; attempting to update a flight in any other status (`BOARDING`, `DEPARTED`, `LANDED`, `CANCELLED`) returns `409 E_VALIDATION` with `field: "status"`. `status` cannot be changed through `UPDATE_FLIGHT` (use `CANCEL_FLIGHT` to cancel). Send its ordered `legs` when replacing the displayed journey, or `segmentFares` when updating fare and availability entries. Schedule changes preserve booked snapshots and produce flight-change records for affected users.
 
 **Request**
 

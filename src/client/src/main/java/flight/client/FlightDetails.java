@@ -61,11 +61,6 @@ final class FlightDetails {
         }));
         body.add(Box.createVerticalStrut(12));
 
-        String note = str(flight, "airlineNote");
-        if (!note.isBlank()) {
-            body.add(noteCallout(note));
-        }
-
         var footer = new JPanel(new FlowLayout(FlowLayout.TRAILING, 10, 10));
         footer.setBackground(Color.WHITE);
         footer.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, CARD_BORDER));
@@ -98,52 +93,70 @@ final class FlightDetails {
     }
 
     static void show(Component parent, JsonObject flight) {
-        var owner = SwingUtilities.getWindowAncestor(parent);
-        var dialog = new JDialog(owner, str(flight, "flightNumber") + " · " + route(flight), Dialog.ModalityType.APPLICATION_MODAL);
+        var summary = Ui.form(
+            "Flight ID", new JLabel(str(flight, "flightId")),
+            "Flight number", new JLabel(str(flight, "flightNumber")),
+            "Airline", new JLabel(str(flight, "airline")),
+            "Operating date", new JLabel(str(flight, "operatingDate")),
+            "Status", new JLabel(str(flight, "status")),
+            "Route", new JLabel(route(flight)),
+            "Departure", new JLabel(str(flight, "departTime")),
+            "Arrival", new JLabel(str(flight, "arriveTime")));
 
-        var body = new JPanel();
-        body.setLayout(new BoxLayout(body, BoxLayout.Y_AXIS));
-        body.setBackground(Ui.PAPER);
-        body.setBorder(new EmptyBorder(14, 16, 14, 16));
+        String[] legCols = {"Position", "Origin", "Destination", "Departure", "Arrival"};
+        var legTable = Ui.table(legCols);
+        Ui.model(legTable, legCols, rows(flight, "legs").stream().map(leg -> new Object[]{
+            num(leg, "position"), str(leg, "origin"), str(leg, "destination"),
+            str(leg, "departTime"), str(leg, "arriveTime")}).toList());
 
-        body.add(routeCard(flight, str(flight, "origin"), str(flight, "destination")));
-        body.add(Box.createVerticalStrut(12));
-
-        String[] fares = {"Class", "Available seats", "Fare"};
-        var fareTable = Ui.table(fares);
-        Ui.model(fareTable, fares, rows(flight, "classes").stream().map(row -> new Object[]{
+        String[] classCols = {"Class", "Available seats", "Price VND"};
+        var classTable = Ui.table(classCols);
+        Ui.model(classTable, classCols, rows(flight, "classes").stream().map(row -> new Object[]{
             str(row, "classType"), num(row, "seatCount"), vnd(num(row, "price"))}).toList());
-        body.add(sectionCard("Cabin & Fares", Ui.tableScroll(fareTable, 110)));
-        body.add(Box.createVerticalStrut(12));
 
-        String note = str(flight, "airlineNote");
-        if (!note.isBlank()) {
-            body.add(noteCallout(note));
+        var sections = new JPanel(new GridBagLayout());
+        sections.setBackground(Ui.PAPER);
+        sections.setBorder(new EmptyBorder(12, 14, 12, 14));
+        int r = 0;
+        addDetailRow(sections, summary, r++, 0, 10);
+        addDetailRow(sections, sectionHeading("Legs"), r++, 0, 4);
+        addDetailRow(sections, Ui.tableScroll(legTable, 120), r++, 0, 12);
+        addDetailRow(sections, sectionHeading("Classes"), r++, 0, 4);
+        addDetailRow(sections, Ui.tableScroll(classTable, 95), r++, 0, 12);
+
+        var segmentFares = rows(flight, "segmentFares");
+        if (!segmentFares.isEmpty()) {
+            String[] fareCols = {"Origin", "Destination", "Class", "Seat count", "Price VND"};
+            var fareTable = Ui.table(fareCols);
+            Ui.model(fareTable, fareCols, segmentFares.stream().map(row -> new Object[]{
+                str(row, "origin"), str(row, "destination"), str(row, "classType"),
+                num(row, "seatCount"), vnd(num(row, "price"))}).toList());
+            addDetailRow(sections, sectionHeading("Segment fares"), r++, 0, 4);
+            addDetailRow(sections, Ui.tableScroll(fareTable, 130), r, 0, 0);
         }
 
-        var footer = new JPanel(new FlowLayout(FlowLayout.TRAILING, 10, 10));
-        footer.setBackground(Color.WHITE);
-        footer.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, CARD_BORDER));
-        var closeButton = Ui.navButton("Close", dialog::dispose);
-        footer.add(closeButton);
-        dialog.getRootPane().setDefaultButton(closeButton);
-
-        var scroll = new JScrollPane(body);
+        var scroll = new JScrollPane(sections);
         scroll.setBorder(null);
-        scroll.getVerticalScrollBar().setUnitIncrement(16);
+        scroll.setPreferredSize(new Dimension(780, 560));
+        Ui.show(parent, "Flight " + str(flight, "flightNumber") + " · " + str(flight, "flightId"), scroll);
+    }
 
-        var root = new JPanel(new BorderLayout());
-        root.add(headerBanner(flight), BorderLayout.NORTH);
-        root.add(scroll, BorderLayout.CENTER);
-        root.add(footer, BorderLayout.SOUTH);
+    private static JLabel sectionHeading(String text) {
+        var label = new JLabel(text);
+        label.setFont(Ui.FONT.deriveFont(Font.BOLD, 13f));
+        label.setForeground(Ui.INK);
+        return label;
+    }
 
-        dialog.setContentPane(root);
-        dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
-        dialog.setMinimumSize(new Dimension(680, 460));
-        dialog.setPreferredSize(new Dimension(720, Math.min(680, 260 + body.getPreferredSize().height)));
-        dialog.pack();
-        dialog.setLocationRelativeTo(parent);
-        dialog.setVisible(true);
+    private static void addDetailRow(JPanel parent, JComponent component, int row, int topGap, int bottomGap) {
+        var gc = new GridBagConstraints();
+        gc.gridx = 0;
+        gc.gridy = row;
+        gc.weightx = 1.0;
+        gc.fill = GridBagConstraints.HORIZONTAL;
+        gc.anchor = GridBagConstraints.NORTHWEST;
+        gc.insets = new Insets(topGap, 0, bottomGap, 0);
+        parent.add(component, gc);
     }
 
     private static JPanel headerBanner(JsonObject flight) {
@@ -406,28 +419,6 @@ final class FlightDetails {
         }
         container.revalidate();
         container.repaint();
-    }
-
-    private static JPanel noteCallout(String note) {
-        var panel = new JPanel(new BorderLayout(8, 0));
-        panel.setBackground(new Color(239, 246, 255));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(new Color(147, 197, 253)),
-            new EmptyBorder(10, 14, 10, 14)));
-        var heading = new JLabel("Airline note");
-        heading.setFont(Ui.FONT.deriveFont(Font.BOLD, 13f));
-        heading.setForeground(Ui.BLUE);
-        var text = new JTextArea(note);
-        text.setEditable(false);
-        text.setOpaque(false);
-        text.setLineWrap(true);
-        text.setWrapStyleWord(true);
-        text.setFont(Ui.FONT.deriveFont(13f));
-        text.setForeground(Ui.INK);
-        text.setBorder(null);
-        panel.add(Ui.stack(heading, Box.createVerticalStrut(4), text), BorderLayout.CENTER);
-        panel.setAlignmentX(Component.LEFT_ALIGNMENT);
-        return panel;
     }
 
     private static JPanel sectionCard(String heading, Component content) {

@@ -118,9 +118,7 @@ final class MonthlySchedule {
             obj("origin",from,"destination",to,"classType","BUSINESS","seatCount",24,"price",fare*23/10));
         return obj("flightId","FL-"+code+"-"+date,"flightNumber",code,"airline",service.airline(),"operatingDate",date.toString(),
             "status",status,"legs",arr(obj("position",1,"origin",from,"destination",to,"departTime",STAMP.format(departure),
-                "arriveTime",STAMP.format(arrival))),"segmentFares",fares,
-            "baggageOptions",arr(obj("weightKg",20,"price",420_000),obj("weightKg",30,"price",620_000)),
-            "extraServiceOptions",arr(obj("code","MEAL","name","Meal selection","price",160_000)));
+                "arriveTime",STAMP.format(arrival))),"segmentFares",fares);
     }
 
     private static ZoneId zone(String airport) {

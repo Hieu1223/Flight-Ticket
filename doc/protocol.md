@@ -263,6 +263,7 @@ Errors for commands use the usual reply envelope and occupy the corresponding po
 | 403 | `E_ALREADY_LOGGED_IN` | A guest-only command was sent on an authenticated session. |
 | 403 | `E_FORBIDDEN` | The current role cannot use the command. |
 | 409 | `E_USERNAME_TAKEN` | The username is taken or reserved. |
+| 409 | `E_VALIDATION` | A flight update was rejected because the flight is not in `SCHEDULED` status (only `SCHEDULED` flights are editable via `UPDATE_FLIGHT`). |
 | 500 | `E_RESPONSE_TOO_LARGE` | An individual result cannot fit in one reply frame. |
 | 500 | `E_INTERNAL` | A server operation failed. |
 | 503 | `E_BUSY` | All workers were busy. The handler did not start and the client may retry after a delay. |

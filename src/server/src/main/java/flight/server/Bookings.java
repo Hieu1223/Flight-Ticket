@@ -103,10 +103,6 @@ final class Bookings {
                     "origin",snapshot.get("origin"),"destination",snapshot.get("destination"),"classType",choice.cabin(),"airline",choice.airline())));
                 charged.add(obj("keys",choice.seats(),"amount",choice.fare().get("price")));
             }
-            if(traveler.has("addOns")) {
-                var extras=addOns(traveler,choices,charged);
-                if(!extras.isEmpty()) stored.add("addOns",extras);
-            }
             passengers.add(stored);
             long serial=num(state,"nextTicket");
             state.addProperty("nextTicket",serial+1);
@@ -128,47 +124,6 @@ final class Bookings {
         transaction(state,user,"BOOKING",total,booking.get("bookingId"),null);
         for(var ticket:rows(tickets)) TicketDelivery.enqueue(state,email,booking,ticket);
         return obj("bookingId",id,"status","CONFIRMED","balance",num(account,"balance"),"transaction",completed(total));
-    }
-
-    private record Extras(JsonArray entries,long price) {}
-
-    private static JsonArray addOns(JsonObject traveler,List<Catalog.Choice> choices,JsonArray charges) {
-        var result=arr();
-        var used=new HashSet<Integer>();
-        for(var request:rows(array(traveler,"addOns",6))) {
-            var id=text(request,"flightId",80);
-            long from=number(request,"startLeg",1,12),to=number(request,"endLeg",from,12);
-            int index=0;
-            while(index<choices.size()) {
-                var choice=choices.get(index);
-                if(choice.id().equals(id)&&choice.first()==from&&choice.last()==to) break;
-                ++index;
-            }
-            if(index==choices.size()||!used.add(index)) throw error(400,"E_INVALID_BOOKING");
-            var flight=choices.get(index).flight();
-            var bags=extras(request,"baggage",rows(flight,"baggageOptions"),"weightKg");
-            var services=extras(request,"extraServices",rows(flight,"extraServiceOptions"),"code");
-            var allocation=charges.get(index).getAsJsonObject();
-            allocation.addProperty("amount",num(allocation,"amount")+bags.price()+services.price());
-            result.add(obj("flightId",id,"startLeg",from,"endLeg",to,"baggage",bags.entries(),"extraServices",services.entries()));
-        }
-        return result;
-    }
-
-    private static Extras extras(JsonObject request,String field,List<JsonObject> options,String identifier) {
-        var result=arr();
-        var used=new HashSet<JsonElement>();
-        long total=0;
-        if(request.has(field)) for(var value:rows(array(request,field,12))) {
-            var key=element(identifier.equals("code")?text(value,identifier,32):number(value,identifier,1,100));
-            var option=options.stream().filter(row->key.equals(row.get(identifier))).findFirst()
-                .orElseThrow(()->error(400,"E_INVALID_BOOKING"));
-            if(!used.add(key)) throw error(400,"E_INVALID_BOOKING");
-            long quantity=number(value,"quantity",1,6),price=num(option,"price");
-            total+=quantity*price;
-            result.add(obj(identifier,key,"quantity",quantity,"unitPrice",price));
-        }
-        return new Extras(result,total);
     }
 
     private static String status(JsonObject row,JsonObject coupon) {
@@ -236,7 +191,6 @@ final class Bookings {
             var coupons=rows(ref.ticket(),"coupons");
             if(coupons.stream().anyMatch(coupon->!status(ref.row(),coupon).equals("OPEN"))) throw error(409,"E_NOT_CHANGEABLE");
             var traveler=child(ref.ticket(),"passenger").deepCopy();
-            if(replacement.has("addOns")) traveler.add("addOns",array(replacement,"addOns",6));
             var draft=obj("flights",array(replacement,"flights",6),"passengers",arr(traveler),"contact",child(ref.row(),"booking").get("contact"));
             long refund=0;
             for(var coupon:coupons) refund+=release(state,ref.row(),ref.ticket(),coupon);
