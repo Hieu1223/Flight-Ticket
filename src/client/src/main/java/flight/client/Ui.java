@@ -68,6 +68,196 @@ final class Ui {
         return button;
     }
 
+    static JButton navButton(String label, Runnable action) {
+        var button = new JButton(label);
+        button.setFont(FONT);
+        button.setMargin(new Insets(7, 22, 7, 22));
+        var pref = button.getPreferredSize();
+        button.setPreferredSize(new Dimension(Math.max(130, pref.width), Math.max(36, pref.height)));
+        button.addActionListener(event -> action.run());
+        return button;
+    }
+
+    static JButton primaryButton(String label, Runnable action) {
+        var button = new JButton(label);
+        button.setFont(FONT.deriveFont(Font.BOLD));
+        button.setForeground(Color.WHITE);
+        button.setBackground(BLUE);
+        button.setOpaque(true);
+        button.setMargin(new Insets(7, 22, 7, 22));
+        var pref = button.getPreferredSize();
+        button.setPreferredSize(new Dimension(Math.max(130, pref.width), Math.max(36, pref.height)));
+        button.addActionListener(event -> action.run());
+        return button;
+    }
+
+    static JButton iconButton(Icon icon, String tooltip, Runnable action) {
+        var button = new JButton(icon);
+        button.setToolTipText(tooltip);
+        button.setMargin(new Insets(4, 4, 4, 4));
+        var size = new Dimension(40, 34);
+        button.setPreferredSize(size);
+        button.setMinimumSize(size);
+        button.setMaximumSize(size);
+        button.setHorizontalAlignment(SwingConstants.CENTER);
+        button.setFocusable(true);
+        button.addActionListener(event -> action.run());
+        return button;
+    }
+
+    static Icon swapIcon(Color color) {
+        return new Icon() {
+            @Override public int getIconWidth() { return 18; }
+            @Override public int getIconHeight() { return 18; }
+            @Override public void paintIcon(Component c, Graphics g, int x, int y) {
+                var g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(c.isEnabled() ? color : Color.GRAY);
+                g2.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                // Top arrow pointing right
+                int yTop = y + 5;
+                g2.drawLine(x + 2, yTop, x + 15, yTop);
+                g2.drawLine(x + 11, yTop - 3, x + 15, yTop);
+                g2.drawLine(x + 11, yTop + 3, x + 15, yTop);
+                // Bottom arrow pointing left
+                int yBot = y + 13;
+                g2.drawLine(x + 3, yBot, x + 16, yBot);
+                g2.drawLine(x + 7, yBot - 3, x + 3, yBot);
+                g2.drawLine(x + 7, yBot + 3, x + 3, yBot);
+                g2.dispose();
+            }
+        };
+    }
+
+    static Icon minusIcon(Color color) {
+        return new Icon() {
+            @Override public int getIconWidth() { return 14; }
+            @Override public int getIconHeight() { return 14; }
+            @Override public void paintIcon(Component c, Graphics g, int x, int y) {
+                var g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(c.isEnabled() ? color : Color.GRAY);
+                g2.setStroke(new BasicStroke(2.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                int midY = y + 7;
+                g2.drawLine(x + 2, midY, x + 12, midY);
+                g2.dispose();
+            }
+        };
+    }
+
+    static Icon plusIcon(Color color) {
+        return new Icon() {
+            @Override public int getIconWidth() { return 14; }
+            @Override public int getIconHeight() { return 14; }
+            @Override public void paintIcon(Component c, Graphics g, int x, int y) {
+                var g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(c.isEnabled() ? color : Color.GRAY);
+                g2.setStroke(new BasicStroke(2.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                int midX = x + 7;
+                int midY = y + 7;
+                g2.drawLine(x + 2, midY, x + 12, midY);
+                g2.drawLine(midX, y + 2, midX, y + 12);
+                g2.dispose();
+            }
+        };
+    }
+
+    static void compactNimbusButton(JButton button, Insets contentMargins) {
+        button.setMargin(contentMargins);
+        var defaults = new UIDefaults();
+        defaults.put("Button.contentMargins", contentMargins);
+        button.putClientProperty("Nimbus.Overrides", defaults);
+        button.putClientProperty("Nimbus.Overrides.InheritDefaults", true);
+    }
+
+    static Icon dotIcon(Color color, int size) {
+        return new Icon() {
+            @Override public int getIconWidth() { return size; }
+            @Override public int getIconHeight() { return size; }
+            @Override public void paintIcon(Component c, Graphics g, int x, int y) {
+                var g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(color);
+                g2.fillOval(x, y, size, size);
+                g2.dispose();
+            }
+        };
+    }
+
+    static final class Stepper extends JPanel {
+        private final int min;
+        private final int max;
+        private final JButton minus = new JButton(minusIcon(INK));
+        private final JButton plus = new JButton(plusIcon(INK));
+        private final JLabel display = new JLabel("", SwingConstants.CENTER);
+        private final Runnable onChange;
+        private int current;
+
+        Stepper(int initial, int min, int max, Runnable onChange) {
+            super(new FlowLayout(FlowLayout.LEADING, 4, 0));
+            this.min = min;
+            this.max = max;
+            this.onChange = onChange == null ? () -> {} : onChange;
+            this.current = Math.max(min, Math.min(max, initial));
+            setOpaque(false);
+
+            minus.setToolTipText("Decrease");
+            plus.setToolTipText("Increase");
+            var btnSize = new Dimension(38, 32);
+            for (var btn : List.of(minus, plus)) {
+                compactNimbusButton(btn, new Insets(2, 2, 2, 2));
+                btn.setPreferredSize(btnSize);
+                btn.setMinimumSize(btnSize);
+                btn.setFocusPainted(false);
+            }
+            display.setFont(FONT.deriveFont(Font.BOLD, 15f));
+            display.setPreferredSize(new Dimension(42, 32));
+            display.setMinimumSize(new Dimension(42, 32));
+            display.setOpaque(true);
+            display.setBackground(Color.WHITE);
+            display.setBorder(BorderFactory.createLineBorder(new Color(206, 215, 226)));
+
+            minus.addActionListener(event -> adjust(-1));
+            plus.addActionListener(event -> adjust(1));
+
+            add(minus);
+            add(display);
+            add(plus);
+            sync();
+        }
+
+        private void adjust(int delta) {
+            int next = Math.max(min, Math.min(max, current + delta));
+            if (next == current) return;
+            current = next;
+            sync();
+            onChange.run();
+        }
+
+        int value() { return current; }
+
+        void setValue(int value) {
+            int clamped = Math.max(min, Math.min(max, value));
+            if (clamped == current) return;
+            current = clamped;
+            sync();
+            onChange.run();
+        }
+
+        @Override public void setEnabled(boolean enabled) {
+            super.setEnabled(enabled);
+            sync();
+        }
+
+        private void sync() {
+            display.setText(Integer.toString(current));
+            display.setForeground(isEnabled() ? INK : Color.GRAY);
+            minus.setEnabled(isEnabled() && current > min);
+            plus.setEnabled(isEnabled() && current < max);
+        }
+    }
+
     static JLabel title(String label) {
         var title = new JLabel(label);
         title.setForeground(INK);

@@ -61,7 +61,7 @@ final class Bookings {
     private static JsonObject purchase(JsonObject state,JsonObject draft,Accounts.User user) {
         var travelers=rows(array(draft,"passengers",6));
         var contact=object(draft,"contact");
-        String email=text(contact,"email",120),phone=text(contact,"phone",32);
+        String email=text(contact,"email",120);
         if(!email(email)) throw invalid("email");
         var choices=new ArrayList<Catalog.Choice>();
         var flights=arr();
@@ -118,7 +118,7 @@ final class Bookings {
         var account=Accounts.account(state,user);
         long balance=num(account,"balance");
         if(balance<total) throw error(402,"E_INSUFFICIENT_BALANCE");
-        var booking=obj("bookingId",id,"userId",user.id(),"passengers",passengers,"contact",obj("email",email,"phone",phone),
+        var booking=obj("bookingId",id,"userId",user.id(),"passengers",passengers,"contact",obj("email",email),
             "flights",flights,"status","CONFIRMED","total",total,"createdAt",stamp);
         var row=obj("booking",booking,"tickets",tickets,"allocations",allocations);
         var sold=child(state,"sold");

@@ -27,8 +27,8 @@ final class AccountViews {
     private final JLabel balance = new JLabel();
     private final JTable eventTable = Ui.table(EVENTS);
     private final ArrayDeque<Integer> notificationOffsets = new ArrayDeque<>();
-    private final JButton notificationPrevious = Ui.button("Previous", this::previousNotifications);
-    private final JButton notificationNext = Ui.button("Next", this::nextNotifications);
+    private final JButton notificationPrevious = Ui.navButton("Previous", this::previousNotifications);
+    private final JButton notificationNext = Ui.navButton("Next", this::nextNotifications);
     private final JLabel notificationCount = new JLabel();
     private int notificationOffset;
     private int notificationPageSize;
@@ -171,7 +171,7 @@ final class AccountViews {
             str(child(row, "passenger"), "fullName")}).toList());
         Ui.show(window.frame, "Booking " + str(booking, "bookingId"), Ui.stack(
             Ui.form("Status", new JLabel(str(booking, "status")), "Total", new JLabel(vnd(num(booking, "total"))),
-                "Email", new JLabel(str(contact, "email")), "Phone", new JLabel(str(contact, "phone"))),
+                "Email", new JLabel(str(contact, "email"))),
             Ui.tableScroll(flightTable, 180), Ui.tableScroll(people, 140)));
     }
 
@@ -306,9 +306,8 @@ final class AccountViews {
             paxGrid.add(metaItem("NAME", str(passenger, "fullName").toUpperCase(java.util.Locale.ROOT), true));
             paxGrid.add(metaItem("ID / PASSPORT", str(passenger, "idNumber"), false));
             paxGrid.add(metaItem("BIRTH DATE", str(passenger, "birthDate"), false));
-            String contactText = String.join("  ·  ",
-                List.of(str(contact, "email"), str(contact, "phone")).stream().filter(s -> !s.isBlank()).toList());
-            paxGrid.add(metaItem("CONTACT", contactText.isBlank() ? "—" : contactText, false));
+            String contactText = str(contact, "email");
+            paxGrid.add(metaItem("EMAIL", contactText.isBlank() ? "—" : contactText, false));
             addRow(section("PASSENGER", paxGrid), row++);
 
             // Coupon section
@@ -591,8 +590,8 @@ final class AccountViews {
         final Function<JsonObject, Object[]> mapper;
         final JTable table;
         final ArrayDeque<Integer> history = new ArrayDeque<>();
-        final JButton previous = Ui.button("Previous", this::previous);
-        final JButton next = Ui.button("Next", this::next);
+        final JButton previous = Ui.navButton("Previous", this::previous);
+        final JButton next = Ui.navButton("Next", this::next);
         List<JsonObject> records = List.of();
         int offset;
 

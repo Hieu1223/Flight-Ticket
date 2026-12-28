@@ -23,13 +23,17 @@ final class Connection implements AutoCloseable {
     private final ScheduledExecutorService maintenance = Executors.newSingleThreadScheduledExecutor(task -> daemon(task, "flight-keepalive"));
     private final String host;
     private final int port;
+    private static final long KEEPALIVE_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(5);
+    private static final long RECONNECT_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(2);
     private Link link;
     private String session;
     private long processed;
     private long lastPing;
+    private long lastAttempt;
     private boolean closed;
     private volatile Consumer<JsonObject> events = event -> {};
     private volatile Runnable sessionLost = () -> {};
+    private volatile Consumer<Boolean> connectionStatus = connected -> {};
 
     Connection() {
         var settings = readSettings();
@@ -68,6 +72,18 @@ final class Connection implements AutoCloseable {
 
     void onEvent(Consumer<JsonObject> callback) { events = callback; }
     void onSessionLost(Runnable callback) { sessionLost = callback; }
+    void onConnectionStatus(Consumer<Boolean> callback) { connectionStatus = callback; }
+
+    boolean isConnected() {
+        synchronized (state) { return !closed && link != null; }
+    }
+
+    String endpoint() { return host + ":" + port; }
+
+    private void notifyStatus(boolean connected) {
+        try { connectionStatus.accept(connected); }
+        catch (RuntimeException ignored) {}
+    }
 
     void open() throws IOException {
         synchronized (opening) {
@@ -111,9 +127,11 @@ final class Connection implements AutoCloseable {
                     link = next;
                     lastPing = System.nanoTime();
                 }
+                notifyStatus(true);
                 daemon(() -> receive(next), "flight-reader").start();
             } catch (IOException | RuntimeException error) {
                 close(socket);
+                notifyStatus(false);
                 throw error;
             }
         }
@@ -175,16 +193,28 @@ final class Connection implements AutoCloseable {
     }
 
     private void maintain() {
-        try {
-            synchronized (state) {
-                if (closed || session == null) return;
-                if (link != null && System.nanoTime() - lastPing < TimeUnit.SECONDS.toNanos(30)) return;
+        boolean needOpen;
+        long now = System.nanoTime();
+        synchronized (state) {
+            if (closed) return;
+            if (link != null) {
+                if (now - lastPing < KEEPALIVE_INTERVAL_NANOS) return;
+                needOpen = false;
+            } else {
+                if (now - lastAttempt < RECONNECT_INTERVAL_NANOS) return;
+                lastAttempt = now;
+                needOpen = true;
             }
-            open();
+        }
+        try {
+            if (needOpen) open();
             transmit(obj("handler", "KEEPALIVE", "requestId", id()));
             synchronized (state) { lastPing = System.nanoTime(); }
+            notifyStatus(true);
         } catch (IOException | RuntimeException ignored) {
-            // The next maintenance tick can resume the session.
+            boolean alive;
+            synchronized (state) { alive = !closed && link != null; }
+            notifyStatus(alive);
         }
     }
 
@@ -202,17 +232,22 @@ final class Connection implements AutoCloseable {
     }
 
     private Link transmit(JsonObject request) throws IOException {
+        Link current;
+        boolean dropped = false;
         synchronized (state) {
             if (link == null) throw new Disconnected();
+            current = link;
             request.addProperty("lastProcessedSeq", processed);
             try {
-                write(link, request);
-                return link;
+                write(current, request);
+                return current;
             } catch (Disconnected error) {
-                drop(link);
-                throw error;
+                dropped = drop(current);
+                if (!dropped) throw error;
             }
         }
+        if (dropped) notifyStatus(false);
+        throw new Disconnected();
     }
 
     private void receive(Link source) {
@@ -238,14 +273,17 @@ final class Connection implements AutoCloseable {
         } catch (IOException | RuntimeException ignored) {
             // Resume uses the highest sequence consumed by the reader.
         } finally {
-            synchronized (state) { drop(source); }
+            boolean dropped;
+            synchronized (state) { dropped = drop(source); }
+            if (dropped) notifyStatus(false);
         }
     }
 
     void reset() {
+        boolean dropped;
         synchronized (opening) {
             synchronized (state) {
-                drop(link);
+                dropped = drop(link);
                 session = null;
                 processed = 0;
                 var error = new ProtocolError("E_SESSION_INVALID", "");
@@ -254,6 +292,7 @@ final class Connection implements AutoCloseable {
                 state.notifyAll();
             }
         }
+        if (dropped) notifyStatus(false);
     }
 
     @Override public void close() {
@@ -268,12 +307,14 @@ final class Connection implements AutoCloseable {
         return thread;
     }
 
-    private void drop(Link source) {
+    private boolean drop(Link source) {
         if (source != null && link == source) {
             link = null;
             close(source.socket);
             state.notifyAll();
+            return true;
         }
+        return false;
     }
 
     private static void close(Socket socket) {

@@ -23,13 +23,14 @@ final class FlightWindow {
     final JFrame frame = new JFrame("Flight Ticket");
     final JTabbedPane tabs = new JTabbedPane();
     private final JLabel account = new JLabel();
+    private final JLabel connectionBadge = new JLabel();
     private final CardLayout navigation = new CardLayout();
     private final JPanel screens = new JPanel(navigation);
     private final JTextField loginName = Ui.text("", 24);
     private final JPasswordField loginPassword = new JPasswordField(24);
-    private final JButton signIn = Ui.button("Login", this::login);
-    private final JButton register = Ui.button("Register", this::registerAccount);
-    private final JButton signOut = Ui.button("Log out", this::signOut);
+    private final JButton signIn = Ui.primaryButton("Login", this::login);
+    private final JButton register = Ui.navButton("Register", this::registerAccount);
+    private final JButton signOut = Ui.navButton("Log out", this::signOut);
     private final JLabel status = new JLabel(" ");
     private final FlightSearch search;
     private final AccountViews views;
@@ -55,11 +56,17 @@ final class FlightWindow {
             setUser("");
             status.setText("Session expired");
         }));
-        tabs.addTab("Flights", search.page);
-        tabs.addTab("My Trips", views.bookings);
-        tabs.addTab("Tickets", views.tickets);
-        tabs.addTab("Wallet", views.wallet);
-        tabs.addTab("Notifications", views.notifications);
+        connection.onConnectionStatus(connected -> SwingUtilities.invokeLater(() -> updateConnectionStatus(connected)));
+        connectionBadge.setOpaque(true);
+        connectionBadge.setFont(Ui.FONT.deriveFont(Font.BOLD, 13f));
+        connectionBadge.setIconTextGap(7);
+        connectionBadge.setToolTipText("Server: " + connection.endpoint());
+        updateConnectionStatus(connection.isConnected());
+        addNavTab("Flights", search.page);
+        addNavTab("My Trips", views.bookings);
+        addNavTab("Tickets", views.tickets);
+        addNavTab("Wallet", views.wallet);
+        addNavTab("Notifications", views.notifications);
         tabs.addChangeListener(event -> {
             if (tabs.getSelectedComponent() == views.notifications) {
                 unreadNotifications = 0;
@@ -70,12 +77,45 @@ final class FlightWindow {
         setUser("");
     }
 
+    private void addNavTab(String title, Component content) {
+        tabs.addTab(title, content);
+        int index = tabs.indexOfComponent(content);
+        var label = new JLabel(title, SwingConstants.CENTER);
+        label.setFont(Ui.FONT.deriveFont(Font.BOLD, 14f));
+        label.setForeground(Ui.INK);
+        label.setBorder(new EmptyBorder(4, 14, 4, 14));
+        var pref = label.getPreferredSize();
+        label.setPreferredSize(new Dimension(Math.max(140, pref.width), Math.max(32, pref.height)));
+        tabs.setTabComponentAt(index, label);
+    }
+
+    private void updateConnectionStatus(boolean connected) {
+        if (connected) {
+            connectionBadge.setText("Connected");
+            connectionBadge.setIcon(Ui.dotIcon(new Color(22, 163, 74), 10));
+            connectionBadge.setForeground(new Color(21, 128, 61));
+            connectionBadge.setBackground(new Color(220, 252, 231));
+            connectionBadge.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(134, 239, 172)),
+                new EmptyBorder(4, 10, 4, 10)));
+        } else {
+            connectionBadge.setText("Disconnected");
+            connectionBadge.setIcon(Ui.dotIcon(new Color(220, 38, 38), 10));
+            connectionBadge.setForeground(new Color(185, 28, 28));
+            connectionBadge.setBackground(new Color(254, 226, 226));
+            connectionBadge.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(252, 165, 165)),
+                new EmptyBorder(4, 10, 4, 10)));
+        }
+        connectionBadge.setToolTipText("Server: " + connection.endpoint());
+    }
+
     void open() {
         var header = new JPanel(new BorderLayout());
         header.setBackground(Color.WHITE);
         header.setBorder(new EmptyBorder(11, 20, 11, 20));
         header.add(Ui.title("Flight Ticket"), BorderLayout.WEST);
-        header.add(Ui.row(account, signOut), BorderLayout.EAST);
+        header.add(Ui.row(connectionBadge, account, signOut), BorderLayout.EAST);
 
         var content = new JPanel(new BorderLayout(0, 8));
         content.setBackground(Ui.PAPER);
@@ -83,7 +123,7 @@ final class FlightWindow {
         var login = new JPanel(new GridBagLayout());
         login.setOpaque(false);
         login.add(Ui.stack(Ui.title("Login"), Ui.form("Username", loginName, "Password", loginPassword),
-            Ui.row(signIn, register, Ui.button("Exit", frame::dispose))));
+            Ui.row(signIn, register, Ui.navButton("Exit", frame::dispose))));
         loginPassword.addActionListener(event -> login());
         screens.add(login, "login");
         screens.add(tabs, "customer");
@@ -112,8 +152,17 @@ final class FlightWindow {
 
     private void updateNotificationsTab() {
         int index = tabs.indexOfComponent(views.notifications);
-        if (index >= 0) tabs.setTitleAt(index, unreadNotifications == 0 ? "Notifications"
-            : "Notifications (" + unreadNotifications + ")");
+        if (index >= 0) {
+            String title = unreadNotifications == 0 ? "Notifications"
+                : "Notifications (" + unreadNotifications + ")";
+            tabs.setTitleAt(index, title);
+            if (tabs.getTabComponentAt(index) instanceof JLabel label) {
+                label.setText(title);
+                var pref = label.getPreferredSize();
+                label.setPreferredSize(new Dimension(Math.max(140, label.getFontMetrics(label.getFont()).stringWidth(title) + 32),
+                    Math.max(32, pref.height)));
+            }
+        }
     }
 
     boolean isBusy() { return busy; }
@@ -207,7 +256,12 @@ final class FlightWindow {
         account.setText(name);
         frame.getRootPane().setDefaultButton(signedIn() ? null : signIn);
         signOut.setVisible(signedIn());
-        for (int index = 1; index <= 4; ++index) tabs.setEnabledAt(index, signedIn());
+        for (int index = 1; index <= 4; ++index) {
+            tabs.setEnabledAt(index, signedIn());
+            if (tabs.getTabComponentAt(index) instanceof JLabel label) {
+                label.setForeground(signedIn() ? Ui.INK : Color.GRAY);
+            }
+        }
         if (!signedIn()) {
             navigation.show(screens, "login");
             tabs.setSelectedIndex(0);

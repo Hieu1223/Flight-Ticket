@@ -33,35 +33,27 @@ final class Checkout {
 
     void show(Runnable purchased) {
         var email = Ui.text("", 27);
-        var phone = Ui.text("", 27);
         var passengerTabs = new JTabbedPane();
-        var extrasTabs = new JTabbedPane();
-        long baseFare = airfare();
-        var price = new JLabel(vnd(baseFare));
-        var extrasPrice = new JLabel(vnd(0));
-        var charges = Ui.form("Flight fares", new JLabel(vnd(baseFare)), "Extras", extrasPrice,
-            "Estimated total", price, "Wallet balance", new JLabel(vnd(balance)));
+        long totalFare = airfare();
+        var charges = Ui.form("Flight fares", new JLabel(vnd(totalFare)),
+            "Total", new JLabel(vnd(totalFare)),
+            "Wallet balance", new JLabel(vnd(balance)));
         for (int i = 0; i < passengerCount; ++i) {
             JsonObject passenger = original == null ? null : child(original, "passenger");
-            var traveler = new Traveler(passenger, flights, () -> {
-                long extras = travelers.stream().mapToLong(Traveler::price).sum();
-                extrasPrice.setText(vnd(extras));
-                price.setText(vnd(baseFare + extras));
-            });
+            var traveler = new Traveler(passenger);
             travelers.add(traveler);
             String title = passenger == null ? "Passenger " + (i + 1) : str(passenger, "fullName");
             passengerTabs.addTab(title, scroll(traveler.form));
-            extrasTabs.addTab(title, scroll(traveler.extras));
         }
         var dialog = new JDialog(window.frame, original == null ? "Book flights" : "Change ticket", Dialog.ModalityType.APPLICATION_MODAL);
-        var confirm = new JButton(original == null ? "Pay with wallet" : "Confirm change");
-        confirm.setFont(Ui.FONT);
-        var close = Ui.button("Cancel", dialog::dispose);
+        var confirm = Ui.primaryButton(original == null ? "Pay with wallet" : "Confirm change", () -> {});
+        var close = Ui.navButton("Cancel", dialog::dispose);
         var stages = new CardLayout();
         var cards = new JPanel(stages);
         var step = new JLabel();
-        var back = new JButton("Back");
-        var next = new JButton("Next");
+        var back = Ui.navButton("Back", () -> {});
+        var next = Ui.primaryButton("Next", () -> {});
+
         Runnable passengers = () -> {
             stages.show(cards, "passengers");
             step.setText("Passengers");
@@ -70,39 +62,26 @@ final class Checkout {
             confirm.setVisible(false);
             dialog.getRootPane().setDefaultButton(next);
         };
-        Runnable extras = () -> {
-            stages.show(cards, "extras");
-            step.setText("Extras");
-            back.setVisible(original == null);
-            next.setVisible(true);
-            confirm.setVisible(false);
-            dialog.getRootPane().setDefaultButton(next);
-        };
         Runnable review = () -> {
             stages.show(cards, "review");
             step.setText("Review & pay");
-            back.setVisible(true);
+            back.setVisible(original == null);
             next.setVisible(false);
             confirm.setVisible(true);
             dialog.getRootPane().setDefaultButton(confirm);
         };
         next.addActionListener(event -> {
             try {
-                if ("Passengers".equals(step.getText())) {
-                    request(email.getText().strip(), phone.getText().strip());
-                    extras.run();
-                } else review.run();
+                request(email.getText().strip(), passengerTabs);
+                review.run();
             } catch (IllegalArgumentException error) {
                 Ui.error(dialog, error.getMessage());
             }
         });
-        back.addActionListener(event -> {
-            if (confirm.isVisible()) extras.run();
-            else passengers.run();
-        });
+        back.addActionListener(event -> passengers.run());
         confirm.addActionListener(event -> {
             try {
-                var request = request(email.getText().strip(), phone.getText().strip());
+                var request = request(email.getText().strip(), passengerTabs);
                 confirm.setEnabled(false);
                 back.setEnabled(false);
                 close.setEnabled(false);
@@ -113,7 +92,7 @@ final class Checkout {
                     purchased.run();
                 }, failure -> {
                     confirm.setEnabled(true);
-                    back.setEnabled(failure instanceof Connection.ProtocolError);
+                    back.setEnabled(original == null && failure instanceof Connection.ProtocolError);
                     close.setEnabled(true);
                     dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
                     window.report(failure);
@@ -125,14 +104,13 @@ final class Checkout {
             }
         });
         var recap = Ui.stack(fares.stream().map(fare -> new JLabel(fare.label())).toArray(Component[]::new));
-        var contact = Ui.form("Email", email, "Phone", phone);
+        var contact = Ui.form("Email", email);
         cards.add(Ui.page(contact, passengerTabs, null), "passengers");
-        cards.add(extrasTabs, "extras");
         cards.add(Ui.stack(recap, charges, new JLabel("Payment method: Wallet")), "review");
         dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         dialog.setContentPane(Ui.page(step, cards, Ui.row(back, next, confirm, close)));
         if (original == null) passengers.run();
-        else extras.run();
+        else review.run();
         dialog.pack();
         dialog.setLocationRelativeTo(window.frame);
         dialog.setVisible(true);
@@ -148,7 +126,7 @@ final class Checkout {
         return fares.stream().mapToLong(FlightSearch.Fare::unitFare).sum() * passengerCount;
     }
 
-    private JsonObject request(String email, String phone) {
+    private JsonObject request(String email, JTabbedPane passengerTabs) {
         var picks = new JsonArray();
         for (int i = 0; i < fares.size(); ++i) {
             var fare = fares.get(i);
@@ -158,12 +136,19 @@ final class Checkout {
         }
         var booking = obj("flights", picks);
         if (original == null) {
-            if (email.isBlank() || phone.isBlank()) throw new IllegalArgumentException("Enter an email address and phone number");
+            if (email.isBlank()) throw new IllegalArgumentException("Enter an email address");
             var people = new JsonArray();
-            for (var traveler : travelers) people.add(traveler.passenger());
+            for (int i = 0; i < travelers.size(); ++i) {
+                try {
+                    people.add(travelers.get(i).passenger(i + 1));
+                } catch (IllegalArgumentException error) {
+                    passengerTabs.setSelectedIndex(i);
+                    throw error;
+                }
+            }
             booking.add("passengers", people);
-            booking.add("contact", obj("email", email, "phone", phone));
-        } else booking.add("addOns", travelers.get(0).addOns());
+            booking.add("contact", obj("email", email));
+        }
         if (lastDraft != null && !lastDraft.equals(booking)) operation = UUID.randomUUID().toString();
         lastDraft = booking;
         var request = obj("idempotencyKey", operation, "booking", booking);
@@ -184,100 +169,37 @@ final class Checkout {
 
     private static final class Traveler {
         final JPanel form = Ui.stack();
-        final JPanel extras = Ui.stack();
         final JTextField name;
         final DateField birth;
         final JTextField document;
-        final List<AddOns> options = new ArrayList<>();
 
-        Traveler(JsonObject passenger, List<JsonObject> flights, Runnable changed) {
+        Traveler(JsonObject passenger) {
             name = Ui.text(passenger == null ? "" : str(passenger, "fullName"), 23);
-            birth = new DateField(passenger == null ? "" : str(passenger, "birthDate"), 15);
+            birth = new DateField(passenger == null ? "" : str(passenger, "birthDate"), 15, LocalDate.of(2000, 1, 1));
+            birth.setToolTipText("YYYY-MM-DD or DD/MM/YYYY");
             document = Ui.text(passenger == null ? "" : str(passenger, "idNumber"), 23);
             name.setEditable(passenger == null);
             birth.setEditable(passenger == null);
             document.setEditable(passenger == null);
             form.add(Ui.form("Full name", name, "Date of birth", birth, "Document number", document));
-            for (var flight : flights) {
-                var addOns = new AddOns(flight, changed);
-                if (!addOns.choices.isEmpty()) {
-                    options.add(addOns);
-                    extras.add(Ui.row(new JLabel(str(flight, "flightNumber") + " · " + route(flight))));
-                    extras.add(addOns.form);
-                }
-            }
-            if (options.isEmpty()) extras.add(new JLabel("No extras available for these flights."));
         }
 
-        long price() {
-            return options.stream().mapToLong(AddOns::price).sum();
+        JsonObject passenger(int index) {
+            String prefix = "Passenger " + index + ": ";
+            String fullName = name.getText().strip();
+            String docNumber = document.getText().strip();
+            String rawBirth = birth.getText().strip();
+            if (fullName.isEmpty() || docNumber.isEmpty())
+                throw new IllegalArgumentException(prefix + "Enter full name and document number");
+            if (rawBirth.isEmpty())
+                throw new IllegalArgumentException(prefix + "Enter date of birth (YYYY-MM-DD or DD/MM/YYYY)");
+            var date = DateField.parseFlexible(rawBirth);
+            if (date == null)
+                throw new IllegalArgumentException(prefix + "Invalid date of birth (use YYYY-MM-DD or DD/MM/YYYY)");
+            if (!date.isBefore(LocalDate.now()))
+                throw new IllegalArgumentException(prefix + "Date of birth must be before today");
+            birth.setText(date.toString());
+            return obj("fullName", fullName, "birthDate", date.toString(), "idNumber", docNumber);
         }
-
-        JsonArray addOns() {
-            var result = new JsonArray();
-            for (var option : options) if (option.hasSelections()) result.add(option.request());
-            return result;
-        }
-
-        JsonObject passenger() {
-            try {
-                var date = LocalDate.parse(birth.getText().strip());
-                if (name.getText().isBlank() || document.getText().isBlank() || !date.isBefore(LocalDate.now()))
-                    throw new IllegalArgumentException("Enter the passenger's name, birth date and document number");
-                return obj("fullName", name.getText().strip(), "birthDate", date.toString(),
-                    "idNumber", document.getText().strip(), "addOns", addOns());
-            } catch (java.time.DateTimeException error) {
-                throw new IllegalArgumentException("Invalid date of birth");
-            }
-        }
-    }
-
-    private static final class AddOns {
-        final JsonObject flight;
-        final JPanel form;
-        final List<Choice> choices = new ArrayList<>();
-
-        AddOns(JsonObject flight, Runnable changed) {
-            this.flight = flight;
-            var fields = new ArrayList<>();
-            for (var bag : rows(flight, "baggageOptions")) {
-                add(fields, "Baggage " + num(bag, "weightKg") + " kg", bag, true, changed);
-            }
-            for (var service : rows(flight, "extraServiceOptions")) {
-                add(fields, str(service, "name"), service, false, changed);
-            }
-            form = Ui.form(fields.toArray());
-        }
-
-        private void add(List<Object> fields, String name, JsonObject value, boolean baggage, Runnable changed) {
-            var amount = new JSpinner(new SpinnerNumberModel(0, 0, 6, 1));
-            amount.addChangeListener(event -> changed.run());
-            choices.add(new Choice(baggage, value, amount));
-            fields.add(name + " · " + vnd(num(value, "price")));
-            fields.add(amount);
-        }
-
-        boolean hasSelections() { return choices.stream().anyMatch(option -> option.count() > 0); }
-
-        long price() {
-            return choices.stream().mapToLong(choice -> choice.count() * num(choice.option(), "price")).sum();
-        }
-
-        JsonObject request() {
-            var baggage = new JsonArray();
-            var services = new JsonArray();
-            for (var choice : choices) {
-                int count = choice.count();
-                if (count == 0) continue;
-                if (choice.baggage()) baggage.add(obj("weightKg", num(choice.option(), "weightKg"), "quantity", count));
-                else services.add(obj("code", str(choice.option(), "code"), "quantity", count));
-            }
-            return obj("flightId", str(flight, "flightId"), "startLeg", 1, "endLeg", rows(flight, "legs").size(),
-                "baggage", baggage, "extraServices", services);
-        }
-    }
-
-    private record Choice(boolean baggage, JsonObject option, JSpinner spinner) {
-        int count() { return ((Number) spinner.getValue()).intValue(); }
     }
 }

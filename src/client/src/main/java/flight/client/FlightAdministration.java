@@ -40,8 +40,8 @@ final class FlightAdministration {
     private String activeFlightNumber = "";
     private String activeAirline = "";
     private int offset;
-    private final JButton previous = Ui.button("Previous", () -> load(Math.max(0, offset - PAGE_SIZE), activeDate, activeFlightNumber, activeAirline));
-    private final JButton next = Ui.button("Next", this::nextPage);
+    private final JButton previous = Ui.navButton("Previous", () -> load(Math.max(0, offset - PAGE_SIZE), activeDate, activeFlightNumber, activeAirline));
+    private final JButton next = Ui.navButton("Next", this::nextPage);
     private final JButton refreshButton = Ui.button("Refresh", () -> load(offset, activeDate, activeFlightNumber, activeAirline));
     private final JButton details = Ui.button("Details", this::details);
     private final JButton edit = Ui.button("Edit flight", this::update);
