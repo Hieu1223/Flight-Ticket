@@ -42,6 +42,7 @@ final class MonthlySchedule {
     }
 
     private static int populate(JsonObject state,YearMonth month) {
+        ensureReferenceData(state);
         var flights=child(state,"flights");
         var existing=new HashSet<Key>();
         for(var flight:entries(state,"flights")) existing.add(new Key(str(flight,"flightNumber"),str(flight,"operatingDate")));
@@ -56,13 +57,45 @@ final class MonthlySchedule {
                     String code=service.airline()+service.number();
                     if(!existing.add(new Key(code,date.toString()))) continue;
                     var flight=flight(service,date,code,current);
-                    Catalog.validate(flight);
+                    Catalog.validate(state,flight);
                     flights.add(str(flight,"flightId"),flight);
                     ++added;
                 }
             }
         }
         return added;
+    }
+
+    private static void ensureReferenceData(JsonObject state) {
+        if(!state.has("airports")) state.add("airports",obj());
+        var airports=child(state,"airports");
+        if(airports.isEmpty()) {
+            for(var row:List.of(
+                obj("iataCode","BKK","name","Suvarnabhumi Airport","city","Bangkok","country","Thailand"),
+                obj("iataCode","DAD","name","Da Nang International Airport","city","Da Nang","country","Vietnam"),
+                obj("iataCode","HAN","name","Noi Bai International Airport","city","Hanoi","country","Vietnam"),
+                obj("iataCode","HKG","name","Hong Kong International Airport","city","Hong Kong","country","China"),
+                obj("iataCode","LAX","name","Los Angeles International Airport","city","Los Angeles","country","United States"),
+                obj("iataCode","NRT","name","Narita International Airport","city","Tokyo","country","Japan"),
+                obj("iataCode","SGN","name","Tan Son Nhat International Airport","city","Ho Chi Minh City","country","Vietnam"),
+                obj("iataCode","SIN","name","Singapore Changi Airport","city","Singapore","country","Singapore")))
+                airports.add(str(row,"iataCode"),row);
+        }
+        if(!state.has("airlines")) state.add("airlines",obj());
+        var airlines=child(state,"airlines");
+        if(airlines.isEmpty()) {
+            for(var row:List.of(
+                obj("code","VN","name","Vietnam Airlines"),
+                obj("code","VJ","name","Vietjet Air"),
+                obj("code","QH","name","Bamboo Airways"),
+                obj("code","NH","name","ANA"),
+                obj("code","JL","name","Japan Airlines"),
+                obj("code","CX","name","Cathay Pacific"),
+                obj("code","TG","name","Thai Airways"),
+                obj("code","SQ","name","Singapore Airlines"),
+                obj("code","UA","name","United Airlines")))
+                airlines.add(str(row,"code"),row);
+        }
     }
 
     private static List<Service> services(Route route,int base) {

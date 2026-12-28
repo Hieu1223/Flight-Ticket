@@ -12,15 +12,19 @@ import java.util.Map;
 import static flight.client.Jsons.*;
 
 final class FlightDetails {
-    private static final Map<String, String> AIRLINES = Map.of(
-        "VN", "Vietnam Airlines", "VJ", "Vietjet Air", "QH", "Bamboo Airways",
-        "NH", "ANA", "JL", "Japan Airlines", "CX", "Cathay Pacific",
-        "TG", "Thai Airways", "SQ", "Singapore Airlines", "UA", "United Airlines");
+    private static volatile Map<String, String> airlines = Map.of();
     private static final DateTimeFormatter FLIGHT_TIME = DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm XXX");
 
     private FlightDetails() {}
 
-    static String airlineName(String code) { return AIRLINES.getOrDefault(code, code); }
+    static void setAirlines(Map<String, String> names) {
+        airlines = Map.copyOf(names);
+    }
+
+    static String airlineName(String code) {
+        String name = airlines.get(code);
+        return name == null || name.isBlank() ? code : name;
+    }
 
     static void showSearch(Component parent, JsonObject flight, String origin, String destination, String fare, Runnable select) {
         var departure = OffsetDateTime.parse(str(flight, "departTime"));

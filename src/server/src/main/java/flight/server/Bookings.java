@@ -272,6 +272,34 @@ final class Bookings {
         });
     }
 
+    JsonObject flightImpact(JsonObject request) {
+        var id=text(request,"flightId",80);
+        var state=database.read();
+        var flight=Catalog.flight(state,id);
+        int bookings=0,tickets=0,coupons=0;
+        long refund=0;
+        for(var row:entries(state,"bookings")) {
+            boolean bookingHit=false;
+            for(var ticket:rows(row,"tickets")) {
+                boolean ticketHit=false;
+                for(var coupon:rows(ticket,"coupons")) {
+                    if(id.equals(str(child(coupon,"flight"),"flightId"))&&status(row,coupon).equals("OPEN")) {
+                        var allocation=items(child(row,"allocations"),str(ticket,"ticketNumber"))
+                            .get((int)num(coupon,"sequence")-1).getAsJsonObject();
+                        refund+=num(allocation,"amount");
+                        ++coupons;
+                        ticketHit=true;
+                        bookingHit=true;
+                    }
+                }
+                if(ticketHit) ++tickets;
+            }
+            if(bookingHit) ++bookings;
+        }
+        return obj("flightId",id,"status",str(flight,"status"),"affectedBookings",bookings,
+            "affectedTickets",tickets,"affectedCoupons",coupons,"estimatedRefund",refund);
+    }
+
     JsonObject cancelFlight(JsonObject request) {
         var id=text(request,"flightId",80);
         var reason=text(request,"reason",200);

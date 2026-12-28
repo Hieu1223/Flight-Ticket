@@ -29,9 +29,14 @@ final class Database implements AutoCloseable {
                 }
             }
             if(state==null) {
-                state=obj("users",obj(),"flights",obj(),"bookings",obj(),"transactions",arr(),"events",arr(),
+                state=obj("users",obj(),"airports",obj(),"airlines",obj(),"flights",obj(),"bookings",obj(),"transactions",arr(),"events",arr(),
                     "outcomes",obj(),"sold",obj(),"delivery",arr(),"nextTicket",7380000000001L);
                 save(state);
+            } else {
+                boolean migrated=false;
+                if(!state.has("airports")) { state.add("airports",obj()); migrated=true; }
+                if(!state.has("airlines")) { state.add("airlines",obj()); migrated=true; }
+                if(migrated) save(state);
             }
             indexNotifications(0);
         } catch(SQLException|RuntimeException error) {

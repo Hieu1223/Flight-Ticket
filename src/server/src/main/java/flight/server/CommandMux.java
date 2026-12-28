@@ -28,10 +28,11 @@ final class CommandMux {
                 session.logout(requestId);
                 yield null;
             }
-            case "LIST_AIRPORTS" -> Catalog.airports(request);
+            case "LIST_AIRPORTS" -> catalog.airports(request);
+            case "LIST_AIRLINES" -> catalog.airlines(request);
             case "SEARCH_FLIGHTS" -> catalog.search(request);
             case "GET_FLIGHT_STATS" -> catalog.stats(request);
-            case "GET_FLIGHT" -> catalog.details(request);
+            case "GET_FLIGHT" -> catalog.details(request,session.user());
             default -> authenticated(command,request,session);
         };
     }
@@ -54,9 +55,9 @@ final class CommandMux {
                 if(!user.admin()) throw error(403,"E_FORBIDDEN");
                 yield catalog.listFlights(request);
             }
-            case "GET_ADMIN_FLIGHT" -> {
+            case "GET_FLIGHT_IMPACT" -> {
                 if(!user.admin()) throw error(403,"E_FORBIDDEN");
-                yield catalog.editDetails(request);
+                yield bookings.flightImpact(request);
             }
             case "RESERVE_BOOKING" -> bookings.reserve(request,user);
             case "GET_BOOKING" -> bookings.get(request,user);

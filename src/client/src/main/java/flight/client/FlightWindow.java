@@ -212,6 +212,7 @@ final class FlightWindow {
             navigation.show(screens, "login");
             tabs.setSelectedIndex(0);
             views.clear();
+            admin.clear();
             unreadNotifications = 0;
             updateNotificationsTab();
             if (changed) search.clearTrip();

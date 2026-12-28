@@ -110,18 +110,31 @@ final class FlightSearch {
         window.submit(() -> {
             var airports = new ArrayList<Airport>();
             for (int offset = 0;;) {
-                var page = rows(window.call("LIST_AIRPORTS", obj("offset", offset, "limit", 20)), "airports");
-                if (page.isEmpty()) return airports;
+                var page = rows(window.call("LIST_AIRPORTS", obj("offset", offset, "limit", 50)), "airports");
+                if (page.isEmpty()) break;
                 for (var row : page) airports.add(new Airport(str(row, "iataCode"), str(row, "city")));
                 offset += page.size();
             }
+            var names = new java.util.HashMap<String, String>();
+            for (int offset = 0;;) {
+                var page = rows(window.call("LIST_AIRLINES", obj("offset", offset, "limit", 50)), "airlines");
+                if (page.isEmpty()) break;
+                for (var row : page) {
+                    String code = str(row, "code");
+                    String name = str(row, "name");
+                    if (!code.isEmpty() && !name.isEmpty()) names.put(code, name);
+                }
+                offset += page.size();
+            }
+            FlightDetails.setAirlines(names);
+            return airports;
         }, airports -> {
             for (var airport : airports) {
                 origin.addItem(airport);
                 destination.addItem(airport);
             }
-            airports.stream().filter(airport -> "HAN".equals(airport.code())).findFirst().ifPresent(origin::setSelectedItem);
-            airports.stream().filter(airport -> "SGN".equals(airport.code())).findFirst().ifPresent(destination::setSelectedItem);
+            if (airports.size() > 0) origin.setSelectedIndex(0);
+            if (airports.size() > 1) destination.setSelectedIndex(1);
         });
     }
 

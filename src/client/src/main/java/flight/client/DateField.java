@@ -87,7 +87,14 @@ final class DateField extends JPanel {
     static final class TimeEditor extends AbstractCellEditor implements TableCellEditor {
         private final DateField date=new DateField("",9);
         private final JTextField time=Ui.text("",13);
-        private final JPanel fields=Ui.row(date,time);
+        private final JPanel fields=new JPanel(new FlowLayout(FlowLayout.LEADING,4,2));
+
+        TimeEditor() {
+            fields.setOpaque(false);
+            time.setToolTipText("HH:mm:ss+07:00");
+            fields.add(date);
+            fields.add(time);
+        }
 
         @Override public Object getCellEditorValue() {
             if(date.getText().isBlank()&&time.getText().isBlank()) return "";
