@@ -274,11 +274,11 @@ final class Catalog {
         var id=text(request,"flightId",80);
         return database.transact(state->{
             var original=flight(state,id);
-            if(str(original,"status").equals("CANCELLED")) throw new Failure(409,"E_VALIDATION","status");
+            if(!str(original,"status").equals("SCHEDULED")) throw new Failure(409,"E_VALIDATION","status");
+            if(request.has("status")) throw invalid("status");
+            if(request.has("segmentFares")) throw invalid("segmentFares");
             var updated=original.deepCopy();
-            for(var field:List.of("status","legs","segmentFares"))
-                if(request.has(field)) updated.add(field,request.get(field));
-            if(str(updated,"status").equals("CANCELLED")) throw invalid("status");
+            if(request.has("legs")) updated.add("legs",request.get("legs"));
             validate(state,updated);
             boolean delayed=false;
             var oldLegsCheck=rows(original,"legs");

@@ -64,8 +64,8 @@ final class FlightAdministration {
                     && flights.rowAtPoint(event.getPoint()) >= 0) {
                     var flight = selection();
                     if (flight == null) return;
-                    if ("CANCELLED".equals(str(flight, "status"))) details();
-                    else update();
+                    if ("SCHEDULED".equals(str(flight, "status"))) update();
+                    else details();
                 }
             }
         });
@@ -182,14 +182,15 @@ final class FlightAdministration {
     private void updateActions() {
         var flight = selection();
         String status = flight == null ? "" : str(flight, "status");
-        boolean editable = flight != null && !status.equals("CANCELLED");
+        boolean cancellable = flight != null && !status.equals("CANCELLED");
+        boolean editable = flight != null && status.equals("SCHEDULED");
         details.setEnabled(flight != null);
         edit.setEnabled(editable);
-        cancel.setEnabled(editable);
+        cancel.setEnabled(cancellable);
         details.setToolTipText(flight != null ? "View full flight schedule, availability, and segment fares" : "Select a flight");
-        edit.setToolTipText(editable ? "Update flight status, schedule, or segment fares (or double-click a row)"
-            : flight != null ? "Cancelled flights cannot be edited" : "Select a flight");
-        cancel.setToolTipText(editable ? "Cancel flight and refund affected bookings"
+        edit.setToolTipText(editable ? "Update flight schedule (or double-click a scheduled row)"
+            : flight != null ? "Only SCHEDULED flights can be edited" : "Select a flight");
+        cancel.setToolTipText(cancellable ? "Cancel flight and refund affected bookings"
             : flight != null ? "Flight is already cancelled" : "Select a flight");
     }
 
@@ -335,7 +336,7 @@ final class FlightAdministration {
 
     private void update() {
         var flight = selection();
-        if (flight == null || "CANCELLED".equals(str(flight, "status"))) return;
+        if (flight == null || !"SCHEDULED".equals(str(flight, "status"))) return;
         String id = str(flight, "flightId");
         window.submit(() -> {
             if (airportCodes.isEmpty()) loadAirportsQuietly();
@@ -410,26 +411,24 @@ final class FlightAdministration {
     private void editor(JsonObject flight) {
         var airline = Ui.text(str(flight, "airline"), 10);
         var number = Ui.text(str(flight, "flightNumber"), 12);
-        var date = new DateField(str(flight, "operatingDate"), 10);
-        var status = new JComboBox<>(new String[]{"SCHEDULED", "DELAYED"});
-        status.setSelectedItem(str(flight, "status"));
+        var date = Ui.text(str(flight, "operatingDate"), 10);
         airline.setEditable(false);
         number.setEditable(false);
         date.setEditable(false);
-        status.setEnabled(true);
 
-        var tabs = new JTabbedPane();
         var leg = new Editor(false, 12, new String[]{"Origin", "Destination", "Departure", "Arrival"}, null);
-        leg.table.setRowHeight(42);
-        leg.table.putClientProperty("terminateEditOnFocusLost", false);
+        leg.table.setRowHeight(32);
+        leg.table.putClientProperty("terminateEditOnFocusLost", true);
         leg.table.setAutoResizeMode(JTable.AUTO_RESIZE_LAST_COLUMN);
         leg.table.getColumnModel().getColumn(0).setPreferredWidth(85);
         leg.table.getColumnModel().getColumn(1).setPreferredWidth(85);
         applyAirportEditor(leg.table, 0);
         applyAirportEditor(leg.table, 1);
         for (int column = 2; column <= 3; column++) {
-            leg.table.getColumnModel().getColumn(column).setPreferredWidth(300);
-            leg.table.getColumnModel().getColumn(column).setCellEditor(new DateField.TimeEditor());
+            var timeInput = new JTextField();
+            timeInput.setToolTipText("YYYY-MM-DDTHH:mm:ss+07:00");
+            leg.table.getColumnModel().getColumn(column).setPreferredWidth(250);
+            leg.table.getColumnModel().getColumn(column).setCellEditor(new DefaultCellEditor(timeInput));
         }
         leg.setRowTemplate(() -> {
             String opDate = safeDate(date.getText().strip());
@@ -443,53 +442,28 @@ final class FlightAdministration {
             return new Object[]{prevDest, "", nextDate + "T", nextDate + "T"};
         });
 
-        var fare = new Editor(false, 72, new String[]{"Origin", "Destination", "Class", "Seats", "Fare VND"}, null);
-        fare.table.setRowHeight(30);
-        int[] fareWidths = {90, 95, 115, 85, 140};
-        for (int i = 0; i < fareWidths.length; i++) fare.table.getColumnModel().getColumn(i).setPreferredWidth(fareWidths[i]);
-        applyAirportEditor(fare.table, 0);
-        applyAirportEditor(fare.table, 1);
-        fare.table.getColumnModel().getColumn(2).setCellEditor(new DefaultCellEditor(new JComboBox<>(CABINS)));
-        fare.setRowTemplate(() -> {
-            int legCount = leg.model.getRowCount();
-            String from = legCount > 0 ? cellText(leg.model, 0, 0) : "";
-            String to = legCount > 0 ? cellText(leg.model, legCount - 1, 1) : "";
-            return new Object[]{from, to, "", "", ""};
-        });
-
         for (var item : rows(flight, "legs"))
             leg.add(str(item, "origin"), str(item, "destination"), str(item, "departTime"), str(item, "arriveTime"));
-        for (var item : rows(flight, "segmentFares"))
-            fare.add(str(item, "origin"), str(item, "destination"), str(item, "classType"),
-                num(item, "seatCount"), num(item, "price"));
 
-        tabs.addTab("Journey", leg.panel);
-        tabs.addTab("Segment fares", fare.panel);
-
-        var form = Ui.form(
-            "Airline", airline,
-            "Flight number", number,
-            "Operating date", date,
-            "Status", status);
-        var dialog = new JDialog(window.frame, "Update flight · " + str(flight, "flightNumber"),
+        var form = new JPanel(new GridLayout(1, 3, 14, 0));
+        form.setOpaque(false);
+        form.add(Ui.field("Airline", airline));
+        form.add(Ui.field("Flight number", number));
+        form.add(Ui.field("Operating date", date));
+        var dialog = new JDialog(window.frame, "Update flight schedule · " + str(flight, "flightNumber"),
             Dialog.ModalityType.APPLICATION_MODAL);
         var close = Ui.navButton("Close", dialog::dispose);
         var submit = Ui.primaryButton("Save", () -> {});
         submit.addActionListener(event -> {
             try {
-                if (!leg.finish() || !fare.finish()) {
+                if (!leg.finish()) {
                     throw new IllegalArgumentException("Finish editing the current table cell.");
                 }
-                var request = obj("flightId", str(flight, "flightId"));
-                if (!str(flight, "status").equals(status.getSelectedItem())) {
-                    request.addProperty("status", (String) status.getSelectedItem());
-                }
-                if (leg.included()) request.add("legs", legs(leg));
-                if (fare.included()) request.add("segmentFares", fares(fare));
-                if (request.size() == 1) {
+                if (!leg.included()) {
                     dialog.dispose();
                     return;
                 }
+                var request = obj("flightId", str(flight, "flightId"), "legs", legs(leg));
                 save(dialog, submit, close, "UPDATE_FLIGHT", request, reply -> {
                     var saved = child(reply, "flight");
                     result.setText(str(saved, "flightNumber") + " · " + route(saved) + " · " + str(saved, "status"));
@@ -501,8 +475,8 @@ final class FlightAdministration {
         });
         var hint = new JLabel("Flight times use local date and time with UTC offset, e.g. 2027-01-15T08:20:00+07:00.");
         hint.setForeground(new Color(65, 85, 110));
-        dialog.setMinimumSize(new Dimension(880, 560));
-        showDialog(dialog, Ui.page(Ui.stack(form, Box.createVerticalStrut(4), hint), tabs, null), submit, close);
+        dialog.setMinimumSize(new Dimension(820, 480));
+        showDialog(dialog, Ui.page(Ui.stack(form, Box.createVerticalStrut(6), hint), leg.panel, null), submit, close);
     }
 
     private void applyAirportEditor(JTable table, int column) {

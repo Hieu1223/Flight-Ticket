@@ -998,7 +998,7 @@ Read-only preview of bookings, tickets, coupons, and refund total that would be 
 
 **Access** · Admin
 
-Updates `status`, `legs`, and/or `segmentFares` on a non-`CANCELLED` flight. Cannot set `status` to `CANCELLED` (use [CANCEL_FLIGHT](#cancel_flight)). If any leg's `departTime` moves later and `status` is not supplied while the flight is `SCHEDULED`, status automatically transitions to `DELAYED`. When seats are already sold, leg count and each leg's `origin`/`destination` cannot change (`409 E_INVALID_ITINERARY`); time updates propagate to both booking flights and ticket coupons and store `FLIGHT_CHANGED` notifications.
+Updates the flight schedule (`legs`) only on a flight with status `SCHEDULED`. Attempting to update a `DELAYED` or `CANCELLED` flight returns `409 E_VALIDATION` (`field: "status"`). Passing `status` or `segmentFares` returns `400 E_VALIDATION`. If any leg's `departTime` moves later, status automatically transitions to `DELAYED`. When seats are already sold, leg count and each leg's `origin`/`destination` cannot change (`409 E_INVALID_ITINERARY`); time updates propagate to both booking flights and ticket coupons and store `FLIGHT_CHANGED` notifications.
 
 **Request**
 
@@ -1008,7 +1008,15 @@ Updates `status`, `legs`, and/or `segmentFares` on a non-`CANCELLED` flight. Can
   "requestId": "c-18",
   "lastProcessedSeq": 16,
   "flightId": "FL-VN8100-2026-12-29",
-  "status": "DELAYED"
+  "legs": [
+    {
+      "position": 1,
+      "origin": "HAN",
+      "destination": "SGN",
+      "departTime": "2026-12-29T09:00:00+07:00",
+      "arriveTime": "2026-12-29T11:10:00+07:00"
+    }
+  ]
 }
 ```
 
