@@ -96,7 +96,6 @@ final class Session {
         try { encoded=frame(message); }
         catch(Failure error) {
             message=error.reply();
-            if(event) message.addProperty("event",str(result,"event"));
             envelope(message,request,event);
             encoded=frame(message);
         }

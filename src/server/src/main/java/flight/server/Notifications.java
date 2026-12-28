@@ -10,7 +10,7 @@ final class Notifications {
     private Notifications() {}
 
     static JsonObject message(String event, String title, String message) {
-        return obj("event",event,"title",title,"message",message,"createdAt",now().toString());
+        return obj("title",title,"message",message,"createdAt",now().toString());
     }
 
     static void store(JsonObject state, String userId, JsonObject notification) {
@@ -50,6 +50,6 @@ final class Notifications {
             if(!reason.isEmpty()) message+=" · "+reason;
         }
         String createdAt=payload.has("createdAt")?str(payload,"createdAt"):now().toString();
-        return obj("event","FLIGHT_CHANGED","title",title,"message",message,"createdAt",createdAt);
+        return obj("title",title,"message",message,"createdAt",createdAt);
     }
 }
