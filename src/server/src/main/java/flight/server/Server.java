@@ -2,6 +2,7 @@ package flight.server;
 
 import java.io.IOException;
 import java.net.*;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.YearMonth;
 import java.util.Set;
@@ -30,16 +31,23 @@ final class Server implements AutoCloseable {
     private final boolean smtpEnabled=!env("FLIGHT_SMTP_URL","").isEmpty();
 
     Server() throws Exception {
-        int port=option("FLIGHT_PORT",4700,1,65535);
-        int count=option("FLIGHT_WORKERS",8,1,64);
+        this(env("FLIGHT_BIND","127.0.0.1"),
+            option("FLIGHT_PORT",4700,1,65535),
+            option("FLIGHT_WORKERS",8,1,64),
+            configuredPath("FLIGHT_DB","flight-ticket.db"),
+            configuredPath("FLIGHT_LOG","flight-server.jsonl"),
+            true);
+    }
+
+    Server(String bind,int port,int count,Path dbPath,Path logPath,boolean seedSchedule) throws Exception {
         listener=new ServerSocket();
         Database openedDatabase=null;
         MessageLog openedLog=null;
         try {
-            listener.bind(new InetSocketAddress(env("FLIGHT_BIND","127.0.0.1"),port));
-            openedDatabase=new Database(configuredPath("FLIGHT_DB","flight-ticket.db").toString());
-            MonthlySchedule.populateUpcoming(openedDatabase,YearMonth.now());
-            openedLog=new MessageLog(configuredPath("FLIGHT_LOG","flight-server.jsonl"));
+            listener.bind(new InetSocketAddress(bind,port));
+            openedDatabase=new Database(dbPath.toString());
+            if(seedSchedule) MonthlySchedule.populateUpcoming(openedDatabase,YearMonth.now());
+            openedLog=new MessageLog(logPath);
             database=openedDatabase;
             sessions=new SessionRegistry(database,events);
             log=openedLog;
@@ -54,6 +62,9 @@ final class Server implements AutoCloseable {
             throw failure;
         }
     }
+
+    int port() { return listener.getLocalPort(); }
+    Database database() { return database; }
 
     String address() { return listener.getInetAddress().getHostAddress()+":"+listener.getLocalPort(); }
 

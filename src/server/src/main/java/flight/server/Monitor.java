@@ -23,7 +23,7 @@ final class Monitor {
     private static final Color CANVAS=new Color(244,247,251);
     private static final Color MUTED=new Color(65,85,110);
     private static final Font UI=new Font("Segoe UI",Font.PLAIN,14);
-    private static final DateTimeFormatter CLOCK=DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault());
+    private static final DateTimeFormatter CLOCK=DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault());
     private static final com.google.gson.Gson PRETTY=new GsonBuilder().setPrettyPrinting().serializeNulls().disableHtmlEscaping().create();
     private static final int PAGE=150;
 
@@ -39,13 +39,11 @@ final class Monitor {
     private final JLabel connectionInfo=new JLabel(" ");
     private final JLabel sessionInfo=new JLabel(" ");
     private final JLabel pageInfo=new JLabel(" ");
-    private final JLabel metaSummary=new JLabel("Select a message row to inspect metadata and wire payload.");
     private final JLabel metaRedaction=new JLabel(" ");
-    private final JLabel wireBanner=new JLabel("TCP Wire Frame");
+    private final JLabel wireBanner=new JLabel("TCP Message");
     private final JTextArea payload=textArea();
     private final JTextArea pairRequest=textArea();
     private final JTextArea pairResponse=textArea();
-    private final JTextArea rawEntry=textArea();
     private final Replay connectionQueue=new Replay();
     private final Replay sessionQueue=new Replay();
     private final ScheduledExecutorService updater=Executors.newSingleThreadScheduledExecutor(action->{
@@ -57,6 +55,7 @@ final class Monitor {
     private List<ConnectionRegistry.Snapshot> connectionRows=List.of();
     private List<Session.State> sessionRows=List.of();
     private MessageLog.Page logPage;
+    private List<JsonObject> shownEntries=List.of();
     private String shownConnection="";
     private boolean refreshing;
     private boolean follow=true;
@@ -64,6 +63,7 @@ final class Monitor {
     private final JButton older=button("Older",this::older);
     private final JButton newer=button("Newer",this::newer);
     private final JButton latest=button("Latest",this::latest);
+    private final JCheckBox hideKeepalive=new JCheckBox("Hide KEEPALIVE");
 
     Monitor(Server server) {
         this.server=server;
@@ -132,37 +132,31 @@ final class Monitor {
 
     private JPanel connectionsPage() {
         columnWidths(connections.table,new int[]{90,190,115,320,130},new int[]{75,140,90,180,100});
-        columnWidths(log.table,new int[]{100,145,155,50,210},new int[]{85,120,105,42,110});
+        columnWidths(log.table,new int[]{85,145,165,48,200},new int[]{75,120,115,40,105});
         log.table.getColumnModel().getColumn(1).setCellRenderer(new FlowRenderer());
+
+        hideKeepalive.setFont(UI);
+        hideKeepalive.setOpaque(false);
+        hideKeepalive.addActionListener(event->{
+            refreshing=true;
+            try { rebuildLogTable(); } finally { refreshing=false; }
+            renderPayload();
+        });
 
         var logTablePanel=new JPanel(new BorderLayout(0,6));
         logTablePanel.setOpaque(false);
         logTablePanel.add(scroll(log.table),BorderLayout.CENTER);
-        logTablePanel.add(controls(older,newer,latest,pageInfo),BorderLayout.SOUTH);
+        logTablePanel.add(controls(older,newer,latest,pageInfo,hideKeepalive),BorderLayout.SOUTH);
 
-        // Server-only log metadata card
-        var metaCard=new JPanel();
-        metaCard.setLayout(new BoxLayout(metaCard,BoxLayout.Y_AXIS));
-        metaCard.setBackground(Color.WHITE);
-        metaCard.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createLineBorder(new Color(214,222,232)),
-            new EmptyBorder(8,12,8,12)));
-        var metaHeading=new JLabel("Server log metadata (not transmitted over TCP)");
-        metaHeading.setFont(UI.deriveFont(Font.BOLD,12));
-        metaHeading.setForeground(MUTED);
-        metaSummary.setFont(UI.deriveFont(Font.PLAIN,13));
-        metaSummary.setForeground(INK);
+        // Contextual password-redaction banner (shown only on LOGIN/REGISTER RECEIVE rows)
+        metaRedaction.setOpaque(true);
         metaRedaction.setFont(UI.deriveFont(Font.BOLD,12));
-        metaRedaction.setForeground(new Color(180,83,9));
+        metaRedaction.setForeground(new Color(146,64,14));
+        metaRedaction.setBackground(new Color(254,243,199));
+        metaRedaction.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(new Color(252,211,77)),
+            new EmptyBorder(6,10,6,10)));
         metaRedaction.setVisible(false);
-        metaHeading.setAlignmentX(Component.LEFT_ALIGNMENT);
-        metaSummary.setAlignmentX(Component.LEFT_ALIGNMENT);
-        metaRedaction.setAlignmentX(Component.LEFT_ALIGNMENT);
-        metaCard.add(metaHeading);
-        metaCard.add(Box.createVerticalStrut(3));
-        metaCard.add(metaSummary);
-        metaCard.add(Box.createVerticalStrut(3));
-        metaCard.add(metaRedaction);
 
         // Tab 1: Wire Frame
         wireBanner.setOpaque(true);
@@ -200,25 +194,14 @@ final class Monitor {
         pairTab.setBorder(new EmptyBorder(6,0,0,0));
         pairTab.add(split(JSplitPane.VERTICAL_SPLIT,reqBox,resBox,.46),BorderLayout.CENTER);
 
-        // Tab 3: Raw Log Entry
-        var rawLabel=new JLabel("Full JSONL record stored in flight-server.jsonl (metadata + message)");
-        rawLabel.setFont(UI.deriveFont(Font.BOLD,12));
-        rawLabel.setForeground(MUTED);
-        var rawTab=new JPanel(new BorderLayout(0,4));
-        rawTab.setOpaque(false);
-        rawTab.setBorder(new EmptyBorder(6,0,0,0));
-        rawTab.add(rawLabel,BorderLayout.NORTH);
-        rawTab.add(scroll(rawEntry),BorderLayout.CENTER);
-
         var inspectorTabs=new JTabbedPane();
         inspectorTabs.setFont(UI.deriveFont(Font.PLAIN,13));
-        inspectorTabs.addTab("Wire Frame",wireTab);
+        inspectorTabs.addTab("Message",wireTab);
         inspectorTabs.addTab("Request ↔ Response",pairTab);
-        inspectorTabs.addTab("Raw Log Entry",rawTab);
 
-        var payloadPanel=new JPanel(new BorderLayout(0,8));
+        var payloadPanel=new JPanel(new BorderLayout(0,6));
         payloadPanel.setOpaque(false);
-        payloadPanel.add(metaCard,BorderLayout.NORTH);
+        payloadPanel.add(metaRedaction,BorderLayout.NORTH);
         payloadPanel.add(inspectorTabs,BorderLayout.CENTER);
 
         var logPage=pane(null,split(JSplitPane.HORIZONTAL_SPLIT,logTablePanel,payloadPanel,.54),null);
@@ -292,24 +275,14 @@ final class Monitor {
                     if(!selected.id().equals(shownConnection)) log.table.clearSelection();
                     shownConnection=selected.id();
                     logPage=page;
-                    log.rows(java.util.stream.IntStream.range(0,page.entries().size()).mapToObj(index->{
-                        var item=page.entries().get(index);
-                        var message=child(item,"message");
-                        var type=message.has("event")?str(message,"event"):message.has("handler")?str(message,"handler"):
-                            message.has("error")?str(message,"error"):str(message,"code");
-                        if(item.has("replay")) type+=" · replay";
-                        return new Line(Integer.toString(page.offset()+index),
-                            new Object[]{clock(Instant.parse(str(item,"time"))),flowLabel(item,message),type,str(message,"seq"),str(message,"requestId")});
-                    }).toList());
-                    if(follow && log.table.getSelectedRow()<0 && log.table.getRowCount()>0)
-                        log.table.scrollRectToVisible(log.table.getCellRect(log.table.getRowCount()-1,0,true));
+                    rebuildLogTable();
                 }
                 older.setEnabled(page.offset()>0);
                 newer.setEnabled(!follow);
                 latest.setEnabled(!follow);
-                pageInfo.setText(page.total()==0?"0 messages":(page.offset()+1)+"–"+(page.offset()+page.entries().size())+" of "+page.total());
             } else if(selection.id().isEmpty()) {
                 log.rows(List.of());
+                shownEntries=List.of();
                 logPage=null;
                 clearInspector();
                 pageInfo.setText(" ");
@@ -365,6 +338,50 @@ final class Monitor {
         sessionQueue.show(row,"");
     }
 
+    private static String typeLabel(JsonObject item,JsonObject message,String direction) {
+        if("OPEN".equals(direction)||"CLOSE".equals(direction)||"ERROR".equals(direction)) {
+            return item.has("replay")?direction+" · replay":direction;
+        }
+        String type;
+        if(message.has("event")) {
+            type=str(message,"event");
+        } else if(message.has("handler")) {
+            String h=str(message,"handler");
+            type="RESPONSE".equals(h)&&message.has("code")?h+" ("+str(message,"code")+")":h;
+        } else if(message.has("error")) {
+            type=str(message,"error");
+        } else {
+            type=str(message,"code");
+        }
+        return item.has("replay")?type+" · replay":type;
+    }
+
+    private void rebuildLogTable() {
+        if(logPage==null) {
+            shownEntries=List.of();
+            log.rows(List.of());
+            return;
+        }
+        var filtered=new java.util.ArrayList<JsonObject>();
+        var lines=new java.util.ArrayList<Line>();
+        for(int i=0;i<logPage.entries().size();i++) {
+            var item=logPage.entries().get(i);
+            var message=child(item,"message");
+            var direction=str(item,"direction");
+            if(hideKeepalive.isSelected()&&"KEEPALIVE".equals(str(message,"handler"))) continue;
+            filtered.add(item);
+            lines.add(new Line(Integer.toString(logPage.offset()+i),
+                new Object[]{clock(Instant.parse(str(item,"time"))),flowLabel(item,message),typeLabel(item,message,direction),str(message,"seq"),str(message,"requestId")}));
+        }
+        shownEntries=filtered;
+        log.rows(lines);
+        if(follow && log.table.getSelectedRow()<0 && log.table.getRowCount()>0)
+            log.table.scrollRectToVisible(log.table.getCellRect(log.table.getRowCount()-1,0,true));
+        if(logPage.total()==0) pageInfo.setText("0 messages");
+        else if(hideKeepalive.isSelected()) pageInfo.setText(shownEntries.size()+" shown ("+(logPage.offset()+1)+"–"+(logPage.offset()+logPage.entries().size())+" of "+logPage.total()+")");
+        else pageInfo.setText((logPage.offset()+1)+"–"+(logPage.offset()+logPage.entries().size())+" of "+logPage.total());
+    }
+
     private static String flowLabel(JsonObject entry,JsonObject message) {
         String direction=str(entry,"direction");
         return switch(direction) {
@@ -381,9 +398,8 @@ final class Monitor {
     }
 
     private void clearInspector() {
-        metaSummary.setText("Select a message row to inspect metadata and wire payload.");
         metaRedaction.setVisible(false);
-        wireBanner.setText("TCP Wire Frame");
+        wireBanner.setText("TCP Message");
         wireBanner.setBackground(new Color(241,245,249));
         wireBanner.setForeground(new Color(51,65,85));
         wireBanner.setBorder(BorderFactory.createCompoundBorder(
@@ -392,7 +408,6 @@ final class Monitor {
         showText(payload,"");
         showText(pairRequest,"");
         showText(pairResponse,"");
-        showText(rawEntry,"");
     }
 
     private void setBanner(String text,Color bg,Color fg,Color border) {
@@ -406,46 +421,43 @@ final class Monitor {
 
     private void renderPayload() {
         int index=log.table.getSelectedRow();
-        if(logPage==null||index<0||index>=logPage.entries().size()) {
+        if(logPage==null||index<0||index>=shownEntries.size()) {
             clearInspector();
             return;
         }
-        var entry=logPage.entries().get(index);
+        var entry=shownEntries.get(index);
         var message=entry.has("message")?entry.getAsJsonObject("message"):entry;
         String direction=str(entry,"direction");
-        String conn=str(entry,"connectionId");
-        String loggedTime=str(entry,"time");
         boolean replayed=entry.has("replay")&&entry.get("replay").getAsBoolean();
         String seq=message.has("seq")?" · seq "+str(message,"seq"):"";
         String handler=str(message,"handler");
+        String conn=str(entry,"connectionId");
+        String connTag=conn.isEmpty()?"":"  ·  "+conn;
 
-        metaSummary.setText("Logged: "+loggedTime+"   ·   Conn: "+(conn.isEmpty()?"—":conn)
-            +"   ·   Direction: "+direction+(replayed?"   ·   Replay: true":""));
         boolean redacted="RECEIVE".equals(direction)&&("LOGIN".equals(handler)||"REGISTER".equals(handler));
         metaRedaction.setText("Note: 'password' was sent by the client over TCP and redacted from this log.");
         metaRedaction.setVisible(redacted);
 
         switch(direction) {
-            case "RECEIVE" -> setBanner("TCP Wire Frame · Client → Server (Request)",
+            case "RECEIVE" -> setBanner("TCP Message · Client → Server (Request)"+connTag,
                 new Color(239,246,255),new Color(29,78,216),new Color(147,197,253));
             case "SEND" -> {
                 if("NOTIFICATION".equals(handler)) {
-                    setBanner("TCP Wire Frame · Server → Client (Push Notification"+seq+")",
+                    setBanner("TCP Message · Server → Client (Push Notification"+seq+")"+connTag,
                         new Color(245,243,255),new Color(126,34,206),new Color(196,181,253));
                 } else {
                     String suffix=replayed?" · replay":"";
-                    setBanner("TCP Wire Frame · Server → Client (Response"+seq+suffix+")",
+                    setBanner("TCP Message · Server → Client (Response"+seq+suffix+")"+connTag,
                         new Color(240,253,244),new Color(21,128,61),new Color(134,239,172));
                 }
             }
-            case "ERROR" -> setBanner("Server Lifecycle Event · Internal only (NOT sent over TCP)",
+            case "ERROR" -> setBanner("Server Lifecycle Event · Internal only (NOT sent over TCP)"+connTag,
                 new Color(254,242,242),new Color(185,28,28),new Color(252,165,165));
-            default -> setBanner("Server Lifecycle Event · Internal only (NOT sent over TCP)",
+            default -> setBanner("Server Lifecycle Event · Internal only (NOT sent over TCP)"+connTag,
                 new Color(241,245,249),new Color(71,85,105),new Color(203,213,225));
         }
 
         showText(payload,PRETTY.toJson(message));
-        showText(rawEntry,PRETTY.toJson(entry));
 
         // Paired Request <-> Response lookup in current page
         String reqId=str(message,"requestId");
@@ -583,8 +595,7 @@ final class Monitor {
     private static JTextArea textArea() {
         var text=new JTextArea();
         text.setEditable(false);
-        text.setLineWrap(true);
-        text.setWrapStyleWord(true);
+        text.setLineWrap(false);
         text.setBackground(new Color(250,252,255));
         text.setFont(new Font(Font.MONOSPACED,Font.PLAIN,13));
         text.setBorder(new EmptyBorder(8,10,8,10));

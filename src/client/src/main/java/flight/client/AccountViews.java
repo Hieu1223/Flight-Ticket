@@ -460,17 +460,31 @@ final class AccountViews {
         String prefix = printing ? "Print ticket · " : "Ticket · ";
         var dialog = new JDialog(window.frame, prefix + str(ticket, "ticketNumber"),
             Dialog.ModalityType.APPLICATION_MODAL);
-        var printButton = Ui.primaryButton("Print", () -> {
+        var printButton = Ui.primaryButton("Print", () -> {});
+        printButton.addActionListener(event -> {
             var job = java.awt.print.PrinterJob.getPrinterJob();
             job.setJobName("Ticket " + str(ticket, "ticketNumber"));
             job.setPrintable(receipt);
             if (!job.printDialog()) return;
-            try {
-                job.print();
-                dialog.dispose();
-            } catch (PrinterException | HeadlessException error) {
-                Ui.error(dialog, "Printer unavailable");
-            }
+            printButton.setEnabled(false);
+            printButton.setText("Printing…");
+            dialog.setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+            Connection.daemon(() -> {
+                try {
+                    job.print();
+                    SwingUtilities.invokeLater(() -> {
+                        if (dialog.isDisplayable()) dialog.dispose();
+                    });
+                } catch (PrinterException | HeadlessException error) {
+                    SwingUtilities.invokeLater(() -> {
+                        if (!dialog.isDisplayable()) return;
+                        dialog.setCursor(Cursor.getDefaultCursor());
+                        printButton.setText("Print");
+                        printButton.setEnabled(true);
+                        Ui.error(dialog, "Printer unavailable");
+                    });
+                }
+            }, "flight-print").start();
         });
         printButton.setToolTipText("Send this e-ticket receipt to a printer or PDF writer");
         var closeButton = Ui.navButton("Close", dialog::dispose);
@@ -735,18 +749,27 @@ final class AccountViews {
 
         @Override public int print(Graphics graphics, java.awt.print.PageFormat pageFormat, int pageIndex) {
             if (pageIndex > 0) return java.awt.print.Printable.NO_SUCH_PAGE;
-            setSize(getPreferredSize());
-            addNotify();
-            validate();
-            layoutTree(this);
+            if (!isDisplayable() || getWidth() <= 0 || getHeight() <= 0) {
+                setSize(getPreferredSize());
+                addNotify();
+                validate();
+                layoutTree(this);
+            }
             var g2 = (Graphics2D) graphics.create();
             double scaleX = pageFormat.getImageableWidth() / getWidth();
             double scaleY = pageFormat.getImageableHeight() / getHeight();
             double scale = Math.min(1.0, Math.min(scaleX, scaleY));
             g2.translate(pageFormat.getImageableX(), pageFormat.getImageableY());
             g2.scale(scale, scale);
-            printAll(g2);
-            g2.dispose();
+            var manager = RepaintManager.currentManager(this);
+            boolean wasBuffered = manager.isDoubleBufferingEnabled();
+            manager.setDoubleBufferingEnabled(false);
+            try {
+                printAll(g2);
+            } finally {
+                manager.setDoubleBufferingEnabled(wasBuffered);
+                g2.dispose();
+            }
             return java.awt.print.Printable.PAGE_EXISTS;
         }
 
