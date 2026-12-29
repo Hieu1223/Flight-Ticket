@@ -4,8 +4,10 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.sql.*;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -32,18 +34,102 @@ final class Database implements AutoCloseable {
                 state=obj("users",obj(),"airports",obj(),"airlines",obj(),"flights",obj(),"bookings",obj(),"tickets",obj(),"transactions",arr(),"events",arr(),
                     "outcomes",obj(),"sold",obj(),"delivery",arr(),"nextTicket",7380000000001L);
                 save(state);
-            } else {
-                boolean migrated=false;
-                if(!state.has("airports")) { state.add("airports",obj()); migrated=true; }
-                if(!state.has("airlines")) { state.add("airlines",obj()); migrated=true; }
-                if(!state.has("tickets")) { state.add("tickets",obj()); migrated=true; }
-                if(migrated) save(state);
+            } else if(migrate(state)) {
+                save(state);
             }
             indexNotifications(0);
         } catch(SQLException|RuntimeException error) {
             connection.close();
             throw error;
         }
+    }
+
+    private static boolean migrate(JsonObject state) {
+        boolean migrated=false;
+        if(!state.has("airports")) { state.add("airports",obj()); migrated=true; }
+        if(!state.has("airlines")) { state.add("airlines",obj()); migrated=true; }
+        if(!state.has("tickets")) { state.add("tickets",obj()); migrated=true; }
+
+        for(var airline:entries(state,"airlines")) {
+            if(airline.remove("note")!=null) migrated=true;
+        }
+
+        for(var flight:entries(state,"flights")) {
+            if(flight.has("legs")&&flight.get("legs").isJsonArray()) {
+                var legs=rows(flight,"legs");
+                if(!legs.isEmpty()) {
+                    var first=legs.get(0);
+                    for(var field:List.of("origin","destination","departTime","arriveTime")) {
+                        if(!flight.has(field)&&first.has(field)) flight.add(field,first.get(field));
+                    }
+                }
+                flight.remove("legs");
+                migrated=true;
+            }
+            if(flight.has("segmentFares")&&flight.get("segmentFares").isJsonArray()) {
+                var seen=new HashSet<String>();
+                var fares=arr();
+                for(var row:rows(flight,"segmentFares")) {
+                    var cabin=str(row,"classType");
+                    if("FIRST".equals(cabin)||!seen.add(cabin)) continue;
+                    fares.add(obj("classType",cabin,"seatCount",row.get("seatCount"),"price",row.get("price")));
+                }
+                flight.add("fares",fares);
+                flight.remove("segmentFares");
+                migrated=true;
+            }
+            for(var obsolete:List.of("baggageOptions","extraServiceOptions","airlineNote")) {
+                if(flight.remove(obsolete)!=null) migrated=true;
+            }
+        }
+
+        if(state.has("sold")&&state.get("sold").isJsonObject()) {
+            var sold=child(state,"sold");
+            var legacyKeys=new ArrayList<String>();
+            var merged=new LinkedHashMap<String,Long>();
+            for(var entry:sold.entrySet()) {
+                var key=entry.getKey();
+                int firstSlash=key.indexOf('/');
+                int secondSlash=firstSlash>=0?key.indexOf('/',firstSlash+1):-1;
+                if(secondSlash>0) {
+                    legacyKeys.add(key);
+                    var target=key.substring(0,secondSlash);
+                    merged.merge(target,entry.getValue().getAsLong(),Long::sum);
+                }
+            }
+            if(!legacyKeys.isEmpty()) {
+                for(var key:legacyKeys) sold.remove(key);
+                for(var entry:merged.entrySet()) {
+                    sold.addProperty(entry.getKey(),num(sold,entry.getKey())+entry.getValue());
+                }
+                migrated=true;
+            }
+        }
+
+        for(var ticket:entries(state,"tickets")) {
+            if(ticket.has("coupons")&&ticket.get("coupons").isJsonArray()) {
+                for(var coupon:rows(ticket,"coupons")) {
+                    if(coupon.remove("seatKeys")!=null) migrated=true;
+                }
+            }
+        }
+
+        if(state.has("outcomes")&&state.get("outcomes").isJsonObject()) {
+            for(var outcome:entries(state,"outcomes")) {
+                if(!outcome.has("input")||!outcome.get("input").isJsonObject()) continue;
+                var input=child(outcome,"input");
+                if(!input.has("booking")||!input.get("booking").isJsonObject()) continue;
+                var booking=child(input,"booking");
+                if(!booking.has("flights")||!booking.get("flights").isJsonArray()) continue;
+                for(var pick:rows(booking,"flights")) {
+                    for(var obsolete:List.of("startLeg","endLeg","airline")) {
+                        if(pick.remove(obsolete)!=null) migrated=true;
+                    }
+                }
+            }
+        }
+
+        return migrated;
     }
 
     private void save(JsonObject next) throws SQLException {

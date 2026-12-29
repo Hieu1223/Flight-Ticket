@@ -162,7 +162,7 @@ final class Session {
     }
 
     private synchronized void onEvent(long generation,EventQueue.Event event) {
-        if(generation==eventGeneration&&event.delivery()!=EventQueue.Delivery.TRANSIENT) drainNotifications();
+        if(generation==eventGeneration) drainNotifications();
     }
 
     private void drainNotifications() {

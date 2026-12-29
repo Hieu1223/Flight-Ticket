@@ -4,7 +4,6 @@ import com.google.gson.JsonObject;
 import javax.swing.*;
 import java.awt.*;
 import java.awt.print.PrinterException;
-import java.text.MessageFormat;
 import java.util.List;
 import java.util.ArrayDeque;
 import java.util.UUID;
@@ -190,6 +189,10 @@ final class AccountViews {
                 return this;
             }
         });
+    }
+
+    void setBalance(long amount) {
+        balance.setText("Balance: " + vnd(amount));
     }
 
     void refreshSelected(Component tab) {
@@ -503,7 +506,7 @@ final class AccountViews {
 
             // Header banner styled by ticket seat-class tier
             var coupons = rows(ticket, "coupons");
-            String statusText = ticket.has("status") ? str(ticket, "status") : ticketStatus(coupons);
+            String statusText = str(ticket, "status");
             String tier = ticketTier(coupons);
             var header = new JPanel(new BorderLayout(12, 0));
             header.setBackground(tier.equals("MIXED") ? NAVY : Ui.classAccent(tier));
@@ -765,26 +768,6 @@ final class AccountViews {
         }
         String single = str(row, "ticketNumber");
         return single.isEmpty() ? "—" : single;
-    }
-
-    private static String ticketClasses(JsonObject ticket) {
-        var classes = new java.util.LinkedHashSet<String>();
-        for (var coupon : rows(ticket, "coupons")) {
-            String cabin = str(child(coupon, "flight"), "classType");
-            if (!cabin.isBlank()) classes.add(cabin);
-        }
-        return classes.isEmpty() ? "—" : String.join(" / ", classes);
-    }
-
-    private static String ticketStatus(List<JsonObject> coupons) {
-        if (coupons.isEmpty()) return "—";
-        var statuses = new java.util.LinkedHashSet<String>();
-        for (var coupon : coupons) {
-            String value = str(coupon, "status");
-            if (!value.isBlank()) statuses.add(value);
-        }
-        if (statuses.size() == 1) return statuses.iterator().next();
-        return statuses.isEmpty() ? "—" : "PARTIAL";
     }
 
     private static String ticketTier(List<JsonObject> coupons) {

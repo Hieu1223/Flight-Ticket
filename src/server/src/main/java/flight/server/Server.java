@@ -42,7 +42,6 @@ final class Server implements AutoCloseable {
             openedLog=new MessageLog(configuredPath("FLIGHT_LOG","flight-server.jsonl"));
             database=openedDatabase;
             sessions=new SessionRegistry(database,events);
-            events.observe(event->Notifications.persist(database,event));
             log=openedLog;
             mux=new CommandMux(database);
             dispatcher=new Thread(new EventDispatcher(database,events,log),"notifications");

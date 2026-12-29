@@ -52,9 +52,19 @@ final class FlightWindow {
                 updateNotificationsTab();
             }
             if (!signedIn() && "DEBUG_NOTIFICATION".equals(str(event, "event"))) status(str(event, "message"));
-            if (signedIn() && "FLIGHT_CHANGED".equals(str(event, "event"))
-                && str(event, "message").contains("CANCELLED")) {
-                refreshBalanceQuietly();
+            if (signedIn() && "FLIGHT_CHANGED".equals(str(event, "event"))) {
+                boolean cancelled = str(event, "message").contains("CANCELLED");
+                if (cancelled) {
+                    refreshBalanceQuietly();
+                    status("Flight cancelled — refund credited to wallet");
+                } else {
+                    status("Flight schedule updated — check Notifications");
+                }
+                var activeTab = tabs.getSelectedComponent();
+                if (activeTab == views.bookings || activeTab == views.tickets
+                    || (cancelled && activeTab == views.wallet)) {
+                    views.refreshSelected(activeTab);
+                }
             }
         }));
         connection.onSessionLost(() -> SwingUtilities.invokeLater(() -> {
@@ -128,7 +138,16 @@ final class FlightWindow {
             BorderFactory.createLineBorder(new Color(147, 197, 253)),
             new EmptyBorder(4, 10, 4, 10)));
         balanceLabel.setVisible(false);
-        balanceLabel.setToolTipText("Current wallet balance");
+        balanceLabel.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        balanceLabel.setToolTipText("Current wallet balance — click to open Wallet");
+        balanceLabel.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                if (SwingUtilities.isLeftMouseButton(e) && signedIn() && balanceLabel.isVisible()) {
+                    if (tabs.getSelectedComponent() == views.wallet) views.refreshSelected(views.wallet);
+                    else tabs.setSelectedComponent(views.wallet);
+                }
+            }
+        });
         signOut.setToolTipText("Sign out of the current account");
         header.add(Ui.row(connectionBadge, balanceLabel, account, signOut), BorderLayout.EAST);
 
@@ -289,6 +308,7 @@ final class FlightWindow {
         if (signedIn()) {
             balanceLabel.setText(vnd(amount));
             balanceLabel.setVisible(true);
+            views.setBalance(amount);
         }
     }
 

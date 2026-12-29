@@ -7,11 +7,12 @@ import java.util.*;
 import static flight.server.Wire.*;
 
 final class Catalog {
-    private static final Map<String,String> CABINS=Map.of("ECONOMY","Economy","BUSINESS","Business","FIRST","First");
+    private static final Set<String> CABINS=Set.of("ECONOMY","BUSINESS");
+    private static final List<String> CABIN_ORDER=List.of("BUSINESS","ECONOMY");
     private static final Set<String> STATUSES=Set.of("SCHEDULED","DELAYED","CANCELLED");
 
-    record Choice(String id,String cabin,String airline,int first,int last,JsonObject flight,JsonObject fare,
-                  JsonObject snapshot,long available,List<String> seats) {}
+    record Choice(String id,String cabin,String airline,JsonObject flight,JsonObject fare,
+                  JsonObject snapshot,long available,String seatKey) {}
     private final Database database;
 
     Catalog(Database database) { this.database=database; }
@@ -37,7 +38,6 @@ final class Catalog {
         for(var code:codes) {
             var row=airlines.has(code)?child(airlines,code).deepCopy():obj("code",code);
             if(!row.has("code")) row.addProperty("code",code);
-            row.remove("note");
             list.add(row);
         }
         return page(list,request,"airlines");
@@ -53,9 +53,10 @@ final class Catalog {
         return result;
     }
 
-    private static JsonObject route(JsonObject flight,JsonObject first,JsonObject last) {
+    private static JsonObject route(JsonObject flight) {
         return obj("flightId",flight.get("flightId"),"flightNumber",flight.get("flightNumber"),"airline",flight.get("airline"),
-            "origin",first.get("origin"),"destination",last.get("destination"),"departTime",first.get("departTime"),"arriveTime",last.get("arriveTime"));
+            "origin",flight.get("origin"),"destination",flight.get("destination"),
+            "departTime",flight.get("departTime"),"arriveTime",flight.get("arriveTime"));
     }
 
     static void validate(JsonObject state,JsonObject flight) {
@@ -64,68 +65,44 @@ final class Catalog {
         var date=text(flight,"operatingDate",10);
         if(airline.length()<2||!code.startsWith(airline)||!date(date)) throw invalid("flightNumber");
         if(!STATUSES.contains(text(flight,"status",16))) throw invalid("status");
-        var legs=rows(array(flight,"legs",12));
-        if(legs.isEmpty()) throw invalid("legs");
-        var cleanLegs=arr();
-        for(int i=0;i<legs.size();i++) {
-            var leg=legs.get(i);
-            var from=text(leg,"origin",3);
-            var to=text(leg,"destination",3);
-            var departure=text(leg,"departTime",25);
-            var arrival=text(leg,"arriveTime",25);
-            if(!airport(state,from)||!airport(state,to)||from.equals(to)||number(leg,"position",1,12)!=i+1||!time(departure).isBefore(time(arrival))
-                ||i==0&&!departure.startsWith(date)
-                ||i>0&&(!str(legs.get(i-1),"destination").equals(from)||time(str(legs.get(i-1),"arriveTime")).isAfter(time(departure))))
-                throw error(400,"E_INVALID_ITINERARY");
-            cleanLegs.add(obj("position",i+1,"origin",from,"destination",to,"departTime",departure,"arriveTime",arrival));
-        }
-        var fares=rows(array(flight,"segmentFares",72));
-        if(fares.isEmpty()) throw invalid("segmentFares");
-        var keys=new HashSet<List<String>>();
+        var from=text(flight,"origin",3);
+        var to=text(flight,"destination",3);
+        var departure=text(flight,"departTime",25);
+        var arrival=text(flight,"arriveTime",25);
+        if(!airport(state,from)||!airport(state,to)||from.equals(to)||!time(departure).isBefore(time(arrival))
+            ||!departure.startsWith(date))
+            throw error(400,"E_INVALID_ITINERARY");
+        var fares=rows(array(flight,"fares",CABINS.size()));
+        if(fares.isEmpty()) throw invalid("fares");
+        var keys=new HashSet<String>();
         var cleanFares=arr();
         for(var fare:fares) {
-            var from=text(fare,"origin",3);
-            var to=text(fare,"destination",3);
             var cabin=text(fare,"classType",12);
-            boolean segment=false;
-            for(int i=0;i<legs.size();i++) for(int j=i;j<legs.size();j++)
-                if(from.equals(str(legs.get(i),"origin"))&&to.equals(str(legs.get(j),"destination"))) segment=true;
-            if(!segment||!CABINS.containsKey(cabin)||!keys.add(List.of(from,to,cabin))) throw invalid("segmentFares");
-            cleanFares.add(obj("origin",from,"destination",to,"classType",cabin,"seatCount",number(fare,"seatCount",0,1000),
+            if(!CABINS.contains(cabin)||!keys.add(cabin)) throw invalid("fares");
+            cleanFares.add(obj("classType",cabin,"seatCount",number(fare,"seatCount",0,1000),
                 "price",number(fare,"price",0,1_000_000_000)));
         }
-        flight.add("legs",cleanLegs);
-        flight.add("segmentFares",cleanFares);
-        flight.remove("baggageOptions");
-        flight.remove("extraServiceOptions");
-        flight.remove("airlineNote");
+        flight.addProperty("origin",from);
+        flight.addProperty("destination",to);
+        flight.addProperty("departTime",departure);
+        flight.addProperty("arriveTime",arrival);
+        flight.add("fares",cleanFares);
     }
 
     static Choice resolve(JsonObject state,JsonObject pick,boolean sale) {
         String id=text(pick,"flightId",80), cabin=text(pick,"classType",12);
         var flight=flight(state,id);
-        var legs=rows(flight,"legs");
-        int first=(int)number(pick,"startLeg",1,legs.size()),last=(int)number(pick,"endLeg",first,legs.size());
-        var start=legs.get(first-1);
-        var end=legs.get(last-1);
         var airline=str(flight,"airline");
-        if(pick.has("airline")&&!airline.equals(str(pick,"airline"))) throw error(400,"E_INVALID_ITINERARY");
-        if(sale&&(!sellable(flight)||!time(str(start,"departTime")).isAfter(now()))) throw error(409,"E_SOLD_OUT");
-        var fare=rows(flight,"segmentFares").stream().filter(row->str(start,"origin").equals(str(row,"origin"))
-            &&str(end,"destination").equals(str(row,"destination"))&&cabin.equals(str(row,"classType"))).findFirst()
+        if(sale&&(!sellable(flight)||!time(str(flight,"departTime")).isAfter(now()))) throw error(409,"E_SOLD_OUT");
+        var fare=rows(flight,"fares").stream().filter(row->cabin.equals(str(row,"classType"))).findFirst()
             .orElseThrow(()->error(409,"E_SOLD_OUT"));
-        long capacity=num(fare,"seatCount"), available=capacity;
-        var seats=new ArrayList<String>();
-        for(int i=first;i<=last;i++) {
-            var key=id+"/"+cabin+"/"+i;
-            available=Math.min(available,capacity-num(child(state,"sold"),key));
-            seats.add(key);
-        }
-        var snapshot=route(flight,start,end);
+        var seatKey=id+"/"+cabin;
+        long available=Math.max(0,num(fare,"seatCount")-num(child(state,"sold"),seatKey));
+        var snapshot=route(flight);
         snapshot.addProperty("classType",cabin);
         snapshot.add("unitPrice",fare.get("price"));
         snapshot.addProperty("status","CONFIRMED");
-        return new Choice(id,cabin,airline,first,last,flight,fare,snapshot,Math.max(0,available),seats);
+        return new Choice(id,cabin,airline,flight,fare,snapshot,available,seatKey);
     }
 
     private static boolean sellable(JsonObject flight) {
@@ -133,18 +110,23 @@ final class Catalog {
     }
 
     private static JsonObject summary(JsonObject state,JsonObject flight,boolean detail) {
-        var legs=rows(flight,"legs");
-        var result=route(flight,legs.get(0),legs.get(legs.size()-1));
+        var result=route(flight);
         var classes=arr();
-        for(var cabin:List.of("BUSINESS","ECONOMY","FIRST")) {
-            try {
-                var choice=resolve(state,obj("flightId",flight.get("flightId"),"startLeg",1,"endLeg",legs.size(),"classType",cabin),false);
-                classes.add(obj("classType",cabin,"seatCount",choice.available(),"price",choice.fare().get("price")));
-            } catch(Failure error) { if(!error.reason.equals("E_SOLD_OUT")) throw error; }
+        var sold=child(state,"sold");
+        var id=str(flight,"flightId");
+        var fares=rows(flight,"fares");
+        for(var cabin:CABIN_ORDER) {
+            for(var fare:fares) {
+                if(!cabin.equals(str(fare,"classType"))) continue;
+                long available=Math.max(0,num(fare,"seatCount")-num(sold,id+"/"+cabin));
+                classes.add(obj("classType",cabin,"seatCount",available,"price",fare.get("price")));
+                break;
+            }
         }
         result.add("classes",classes);
         if(detail) {
-            for(var field:List.of("operatingDate","status","legs")) result.add(field,flight.get(field));
+            result.add("operatingDate",flight.get("operatingDate"));
+            result.add("status",flight.get("status"));
         }
         return result;
     }
@@ -173,16 +155,14 @@ final class Catalog {
             if(!flightNumber.isEmpty()&&!str(flight,"flightNumber").toUpperCase(Locale.ROOT).contains(flightNumber)) continue;
             if(!status.isEmpty()&&!status.equals(str(flight,"status").toUpperCase(Locale.ROOT))) continue;
             if(!operatingDate.isEmpty()&&!operatingDate.equals(str(flight,"operatingDate"))) continue;
-            var legs=rows(flight,"legs");
-            var first=legs.get(0);
-            var departure=str(first,"departTime");
-            if(!from.isEmpty()&&!from.equals(str(first,"origin"))) continue;
-            if(!to.isEmpty()&&!to.equals(str(legs.get(legs.size()-1),"destination"))) continue;
+            var departure=str(flight,"departTime");
+            if(!from.isEmpty()&&!from.equals(str(flight,"origin"))) continue;
+            if(!to.isEmpty()&&!to.equals(str(flight,"destination"))) continue;
             if(!date.isEmpty()&&!departure.startsWith(date)) continue;
             if(!admin&&!time(departure).isAfter(now())) continue;
             result.add(flight);
         }
-        result.sort(Comparator.comparing((JsonObject f)->time(str(rows(f,"legs").get(0),"departTime"))).thenComparing(f->str(f,"flightId")));
+        result.sort(Comparator.comparing((JsonObject f)->time(str(f,"departTime"))).thenComparing(f->str(f,"flightId")));
         return result;
     }
 
@@ -193,8 +173,7 @@ final class Catalog {
         var matched=matches(state,filter,admin);
         var previews=matched.stream().map(flight->{
             if(admin) {
-                var legs=rows(flight,"legs");
-                var row=route(flight,legs.get(0),legs.get(legs.size()-1));
+                var row=route(flight);
                 row.add("status",flight.get("status"));
                 return row;
             }
@@ -210,46 +189,46 @@ final class Catalog {
     JsonObject stats(JsonObject request) {
         var state=database.read();
         var flights=matches(state,object(request,"filter"),false);
-        var mode=text(request,"sampling",10);
-        if(!Set.of("MIN","MAX","AVERAGE").contains(mode)) throw invalid("sampling");
         var metrics=request.has("metrics")?array(request,"metrics",2):arr("FARE","DURATION");
         var result=arr();
         for(var metric:metrics) switch(metric.getAsString()) {
             case "FARE" -> {
-                for(var cabin:List.of("BUSINESS","ECONOMY","FIRST")) {
+                for(var cabin:CABIN_ORDER) {
                     var values=new ArrayList<Double>();
                     for(var flight:flights)
-                        for(var fare:rows(summary(state,flight,false),"classes"))
+                        for(var fare:rows(flight,"fares"))
                             if(cabin.equals(str(fare,"classType"))) values.add((double)num(fare,"price"));
-                    statistic(result,mode,"FARE",cabin,values);
+                    statistic(result,"FARE",cabin,values);
                 }
             }
             case "DURATION" -> {
                 var values=new ArrayList<Double>();
                 for(var flight:flights) {
-                    var legs=rows(flight,"legs");
-                    values.add((double)Duration.between(time(str(legs.get(0),"departTime")),
-                        time(str(legs.get(legs.size()-1),"arriveTime"))).toMinutes());
+                    values.add((double)Duration.between(time(str(flight,"departTime")),
+                        time(str(flight,"arriveTime"))).toMinutes());
                 }
-                statistic(result,mode,"DURATION","",values);
+                statistic(result,"DURATION","",values);
             }
             default -> throw invalid("metrics");
         }
-        return obj("sampling",mode,"stats",result);
+        return obj("stats",result);
     }
 
-    private static void statistic(JsonArray result,String mode,String metric,String cabin,List<Double> values) {
+    private static void statistic(JsonArray result,String metric,String cabin,List<Double> values) {
         if(values.isEmpty()) return;
-        double value=switch(mode) {
-            case "MAX" -> Collections.max(values);
-            case "MIN" -> Collections.min(values);
-            default -> values.stream().mapToDouble(Double::doubleValue).average().orElseThrow();
-        };
+        double min=Collections.min(values);
+        double avg=values.stream().mapToDouble(Double::doubleValue).average().orElseThrow();
+        double max=Collections.max(values);
         var row=obj("metric",metric);
-        if(cabin.isEmpty()) row.addProperty("value",Math.round(value*100)/100.0);
-        else {
-            row.addProperty("value",Math.round(value));
+        if(cabin.isEmpty()) {
+            row.addProperty("min",Math.round(min*100)/100.0);
+            row.addProperty("average",Math.round(avg*100)/100.0);
+            row.addProperty("max",Math.round(max*100)/100.0);
+        } else {
             row.addProperty("classType",cabin);
+            row.addProperty("min",Math.round(min));
+            row.addProperty("average",Math.round(avg));
+            row.addProperty("max",Math.round(max));
         }
         result.add(row);
     }
@@ -264,7 +243,7 @@ final class Catalog {
             if(!id.isJsonPrimitive()||!id.getAsJsonPrimitive().isString()) throw invalid("flightIds");
             var original=flight(state,id.getAsString());
             var view=summary(state,original,true);
-            if(admin) view.add("segmentFares",original.get("segmentFares"));
+            if(admin) view.add("fares",original.get("fares"));
             views.add(view);
         }
         return obj("flights",views);
@@ -276,71 +255,54 @@ final class Catalog {
             var original=flight(state,id);
             if(!str(original,"status").equals("SCHEDULED")) throw new Failure(409,"E_VALIDATION","status");
             if(request.has("status")) throw invalid("status");
+            if(request.has("fares")) throw invalid("fares");
             if(request.has("segmentFares")) throw invalid("segmentFares");
+            if(request.has("legs")) throw invalid("legs");
             var updated=original.deepCopy();
-            if(request.has("legs")) updated.add("legs",request.get("legs"));
+            if(request.has("origin")) updated.addProperty("origin",text(request,"origin",3));
+            if(request.has("destination")) updated.addProperty("destination",text(request,"destination",3));
+            if(request.has("departTime")) updated.addProperty("departTime",text(request,"departTime",25));
+            if(request.has("arriveTime")) updated.addProperty("arriveTime",text(request,"arriveTime",25));
             validate(state,updated);
-            boolean delayed=false;
-            var oldLegsCheck=rows(original,"legs");
-            var newLegsCheck=rows(updated,"legs");
-            if(oldLegsCheck.size()==newLegsCheck.size()) {
-                for(int i=0;i<newLegsCheck.size();i++) {
-                    if(time(str(newLegsCheck.get(i),"departTime")).isAfter(time(str(oldLegsCheck.get(i),"departTime")))) {
-                        delayed=true;
-                        break;
-                    }
-                }
-            }
-            if(delayed&&!request.has("status")&&str(updated,"status").equals("SCHEDULED")) {
-                updated.addProperty("status","DELAYED");
-            }
+            boolean delayed=time(str(updated,"departTime")).isAfter(time(str(original,"departTime")));
+            if(delayed) updated.addProperty("status","DELAYED");
             boolean statusChanged=!str(original,"status").equals(str(updated,"status"));
-            var sold=child(state,"sold");
-            if(!items(updated,"legs").equals(items(original,"legs"))
-                &&sold.entrySet().stream().anyMatch(e->e.getKey().startsWith(id+"/")&&e.getValue().getAsLong()>0)) {
-                var oldLegs=rows(original,"legs");
-                var newLegs=rows(updated,"legs");
-                if(oldLegs.size()!=newLegs.size()) throw error(409,"E_INVALID_ITINERARY");
-                for(int i=0;i<newLegs.size();i++)
-                    for(String field:List.of("origin","destination"))
-                        if(!newLegs.get(i).get(field).equals(oldLegs.get(i).get(field))) throw error(409,"E_INVALID_ITINERARY");
-                updateBookings(state,id,updated,newLegs,statusChanged);
+            boolean routeChanged=!str(updated,"origin").equals(str(original,"origin"))
+                ||!str(updated,"destination").equals(str(original,"destination"));
+            boolean timeChanged=!str(updated,"departTime").equals(str(original,"departTime"))
+                ||!str(updated,"arriveTime").equals(str(original,"arriveTime"));
+            boolean hasSold=child(state,"sold").entrySet().stream()
+                .anyMatch(e->e.getKey().startsWith(id+"/")&&e.getValue().getAsLong()>0);
+            if(routeChanged&&hasSold) throw error(409,"E_INVALID_ITINERARY");
+            if(timeChanged&&hasSold) {
+                updateBookings(state,id,updated,statusChanged);
             } else if(statusChanged) {
                 notifyFlight(state,id,obj("status",updated.get("status")));
             }
             child(state,"flights").add(id,updated);
-            return adminView(state,updated);
+            return adminView(updated);
         });
     }
 
-    private static JsonObject adminView(JsonObject state,JsonObject flight) {
-        var legs=rows(flight,"legs");
-        var row=route(flight,legs.get(0),legs.get(legs.size()-1));
+    private static JsonObject adminView(JsonObject flight) {
+        var row=route(flight);
         row.add("status",flight.get("status"));
         return obj("flight",row);
     }
 
-    private static int originalPosition(JsonElement key) {
-        var value=key.getAsString();
-        return Integer.parseInt(value.substring(value.lastIndexOf('/')+1))-1;
-    }
-
-    private static void updateBookings(JsonObject state,String id,JsonObject updated,List<JsonObject> legs,boolean statusChanged) {
+    private static void updateBookings(JsonObject state,String id,JsonObject updated,boolean statusChanged) {
         var ticketsStore=child(state,"tickets");
+        var departure=str(updated,"departTime");
+        var arrival=str(updated,"arriveTime");
         for(var booking:entries(state,"bookings")) {
             if(str(booking,"status").equals("CANCELLED")) continue;
             var booked=rows(booking,"flights");
             var ticketIds=items(booking,"ticketNumbers");
             if(ticketIds.isEmpty()) continue;
-            var sampleTicket=child(ticketsStore,ticketIds.get(0).getAsString());
-            if(sampleTicket==null) continue;
             JsonObject change=null;
             for(int i=0;i<booked.size();i++) {
                 var flight=booked.get(i);
                 if(!id.equals(str(flight,"flightId"))||str(flight,"status").equals("CANCELLED")) continue;
-                var keys=items(rows(sampleTicket,"coupons").get(i),"seatKeys");
-                var departure=str(legs.get(originalPosition(keys.get(0))),"departTime");
-                var arrival=str(legs.get(originalPosition(keys.get(keys.size()-1))),"arriveTime");
                 if(departure.equals(str(flight,"departTime"))&&arrival.equals(str(flight,"arriveTime"))) {
                     if(statusChanged&&change==null) change=Notifications.flightChange(id,obj("status",updated.get("status")));
                     continue;

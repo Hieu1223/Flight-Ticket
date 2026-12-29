@@ -14,7 +14,6 @@ import static flight.client.Jsons.*;
 final class Checkout {
     private final FlightWindow window;
     private final List<FlightSearch.Fare> fares;
-    private final List<JsonObject> flights;
     private final JsonObject original;
     private final int passengerCount;
     private final long balance;
@@ -22,17 +21,12 @@ final class Checkout {
     private JsonObject lastDraft;
     private final List<Traveler> travelers = new ArrayList<>();
 
-    Checkout(FlightWindow window, List<FlightSearch.Fare> fares, List<JsonObject> flights, JsonObject original, int passengerCount, long balance) {
+    Checkout(FlightWindow window, List<FlightSearch.Fare> fares, JsonObject original, int passengerCount, long balance) {
         this.window = window;
         this.fares = fares;
         this.passengerCount = passengerCount;
-        this.flights = flights;
         this.original = original;
         this.balance = balance;
-    }
-
-    void show(Runnable purchased) {
-        show(purchased, () -> {});
     }
 
     void show(Runnable purchased, Runnable onSoldOut) {
@@ -227,11 +221,8 @@ final class Checkout {
 
     private JsonObject request(String email, JTabbedPane passengerTabs) {
         var picks = new JsonArray();
-        for (int i = 0; i < fares.size(); ++i) {
-            var fare = fares.get(i);
-            var flight = flights.get(i);
-            picks.add(obj("flightId", fare.id(), "startLeg", 1, "endLeg", rows(flight, "legs").size(),
-                "classType", fare.cabin(), "airline", str(flight, "airline")));
+        for (var fare : fares) {
+            picks.add(obj("flightId", fare.id(), "classType", fare.cabin()));
         }
         var booking = obj("flights", picks);
         if (original == null) {

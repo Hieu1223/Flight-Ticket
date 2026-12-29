@@ -47,7 +47,6 @@ final class MonthlySchedule {
         var existing=new HashSet<Key>();
         for(var flight:entries(state,"flights")) existing.add(new Key(str(flight,"flightNumber"),str(flight,"operatingDate")));
         int added=0;
-        Instant current=now();
         for(int day=1;day<=month.lengthOfMonth();day++) {
             LocalDate date=month.atDay(day);
             for(int index=0;index<ROUTES.size();index++) {
@@ -56,7 +55,7 @@ final class MonthlySchedule {
                 for(var service:services(route,base)) {
                     String code=service.airline()+service.number();
                     if(!existing.add(new Key(code,date.toString()))) continue;
-                    var flight=flight(service,date,code,current);
+                    var flight=flight(service,date,code);
                     Catalog.validate(state,flight);
                     flights.add(str(flight,"flightId"),flight);
                     ++added;
@@ -106,18 +105,26 @@ final class MonthlySchedule {
             new Service(route.second(),route.first(),route.late(),base+3,LocalTime.of(21,35),route.minutes()+30,route.fare()+310_000));
     }
 
-    private static JsonObject flight(Service service,LocalDate date,String code,Instant current) {
+    private static JsonObject flight(Service service,LocalDate date,String code) {
         var departure=date.atTime(service.departure()).atZone(zone(service.origin()));
         var arrival=departure.plusMinutes(service.minutes()).withZoneSameInstant(zone(service.destination()));
-        String status="SCHEDULED";
         String from=service.origin(),to=service.destination();
         long fare=service.fare()+((date.getDayOfMonth()+service.number())%7)*70_000L;
         int economy=service.minutes()>600?198:132;
-        var fares=arr(obj("origin",from,"destination",to,"classType","ECONOMY","seatCount",economy,"price",fare),
-            obj("origin",from,"destination",to,"classType","BUSINESS","seatCount",24,"price",fare*23/10));
-        return obj("flightId","FL-"+code+"-"+date,"flightNumber",code,"airline",service.airline(),"operatingDate",date.toString(),
-            "status",status,"legs",arr(obj("position",1,"origin",from,"destination",to,"departTime",STAMP.format(departure),
-                "arriveTime",STAMP.format(arrival))),"segmentFares",fares);
+        var fares=arr(
+            obj("classType","ECONOMY","seatCount",economy,"price",fare),
+            obj("classType","BUSINESS","seatCount",24,"price",fare*23/10));
+        return obj(
+            "flightId","FL-"+code+"-"+date,
+            "flightNumber",code,
+            "airline",service.airline(),
+            "operatingDate",date.toString(),
+            "origin",from,
+            "destination",to,
+            "departTime",STAMP.format(departure),
+            "arriveTime",STAMP.format(arrival),
+            "status","SCHEDULED",
+            "fares",fares);
     }
 
     private static ZoneId zone(String airport) {

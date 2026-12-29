@@ -1,9 +1,7 @@
 package flight.client;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import javax.swing.*;
-import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -14,16 +12,13 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 import static flight.client.Jsons.*;
 
 final class FlightAdministration {
     private static final int PAGE_SIZE = 20;
     private static final String[] COLUMNS = {"Flight", "Airline", "Route", "Departure", "Arrival", "Status"};
-    private static final String[] CABINS = {"ECONOMY", "BUSINESS", "FIRST"};
     private static final DateTimeFormatter DISPLAY_TIME = DateTimeFormatter.ofPattern("dd/MM/uuuu HH:mm XXX");
     private static final DateTimeFormatter WIRE_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssXXX");
 
@@ -187,7 +182,7 @@ final class FlightAdministration {
         details.setEnabled(flight != null);
         edit.setEnabled(editable);
         cancel.setEnabled(cancellable);
-        details.setToolTipText(flight != null ? "View full flight schedule, availability, and segment fares" : "Select a flight");
+        details.setToolTipText(flight != null ? "View full flight schedule, availability, and fares" : "Select a flight");
         edit.setToolTipText(editable ? "Update flight schedule (or double-click a scheduled row)"
             : flight != null ? "Only SCHEDULED flights can be edited" : "Select a flight");
         cancel.setToolTipText(cancellable ? "Cancel flight and refund affected bookings"
@@ -416,54 +411,55 @@ final class FlightAdministration {
         number.setEditable(false);
         date.setEditable(false);
 
-        var leg = new Editor(false, 12, new String[]{"Origin", "Destination", "Departure", "Arrival"}, null);
-        leg.table.setRowHeight(32);
-        leg.table.putClientProperty("terminateEditOnFocusLost", true);
-        leg.table.setAutoResizeMode(JTable.AUTO_RESIZE_LAST_COLUMN);
-        leg.table.getColumnModel().getColumn(0).setPreferredWidth(85);
-        leg.table.getColumnModel().getColumn(1).setPreferredWidth(85);
-        applyAirportEditor(leg.table, 0);
-        applyAirportEditor(leg.table, 1);
-        for (int column = 2; column <= 3; column++) {
-            var timeInput = new JTextField();
-            timeInput.setToolTipText("YYYY-MM-DDTHH:mm:ss+07:00");
-            leg.table.getColumnModel().getColumn(column).setPreferredWidth(250);
-            leg.table.getColumnModel().getColumn(column).setCellEditor(new DefaultCellEditor(timeInput));
-        }
-        leg.setRowTemplate(() -> {
-            String opDate = safeDate(date.getText().strip());
-            int rows = leg.model.getRowCount();
-            if (rows == 0) {
-                return new Object[]{"", "", opDate + "T", opDate + "T"};
-            }
-            String prevDest = cellText(leg.model, rows - 1, 1);
-            String prevArrive = cellText(leg.model, rows - 1, 3);
-            String nextDate = prevArrive.length() >= 10 ? prevArrive.substring(0, 10) : opDate;
-            return new Object[]{prevDest, "", nextDate + "T", nextDate + "T"};
-        });
+        String originalOrigin = str(flight, "origin");
+        String originalDest = str(flight, "destination");
+        String originalDepart = str(flight, "departTime");
+        String originalArrive = str(flight, "arriveTime");
 
-        for (var item : rows(flight, "legs"))
-            leg.add(str(item, "origin"), str(item, "destination"), str(item, "departTime"), str(item, "arriveTime"));
+        var originInput = airportCombo(originalOrigin);
+        var destInput = airportCombo(originalDest);
+        var departInput = Ui.text(originalDepart, 24);
+        var arriveInput = Ui.text(originalArrive, 24);
+        departInput.setToolTipText("YYYY-MM-DDTHH:mm:ss+07:00");
+        arriveInput.setToolTipText("YYYY-MM-DDTHH:mm:ss+07:00");
 
-        var form = new JPanel(new GridLayout(1, 3, 14, 0));
-        form.setOpaque(false);
-        form.add(Ui.field("Airline", airline));
-        form.add(Ui.field("Flight number", number));
-        form.add(Ui.field("Operating date", date));
+        var metaForm = new JPanel(new GridLayout(1, 3, 14, 0));
+        metaForm.setOpaque(false);
+        metaForm.add(Ui.field("Airline", airline));
+        metaForm.add(Ui.field("Flight number", number));
+        metaForm.add(Ui.field("Operating date", date));
+
+        var scheduleForm = Ui.form(
+            "Origin", originInput,
+            "Destination", destInput,
+            "Departure", departInput,
+            "Arrival", arriveInput);
+        scheduleForm.setOpaque(false);
+
         var dialog = new JDialog(window.frame, "Update flight schedule · " + str(flight, "flightNumber"),
             Dialog.ModalityType.APPLICATION_MODAL);
         var close = Ui.navButton("Close", dialog::dispose);
         var submit = Ui.primaryButton("Save", () -> {});
         submit.addActionListener(event -> {
             try {
-                if (!leg.finish()) {
-                    throw new IllegalArgumentException("Finish editing the current table cell.");
+                String from = upper(comboText(originInput));
+                String to = upper(comboText(destInput));
+                if (from.isEmpty() || to.isEmpty()) {
+                    throw new IllegalArgumentException("Enter both origin and destination airports.");
                 }
-                if (!leg.included()) {
+                if (from.equals(to)) {
+                    throw new IllegalArgumentException("Origin and destination must be different.");
+                }
+                String depart = dateTime(departInput.getText().strip(), "Departure");
+                String arrive = dateTime(arriveInput.getText().strip(), "Arrival");
+                if (from.equals(originalOrigin) && to.equals(originalDest)
+                    && depart.equals(originalDepart) && arrive.equals(originalArrive)) {
                     dialog.dispose();
                     return;
                 }
-                var request = obj("flightId", str(flight, "flightId"), "legs", legs(leg));
+                var request = obj("flightId", str(flight, "flightId"),
+                    "origin", from, "destination", to,
+                    "departTime", depart, "arriveTime", arrive);
                 save(dialog, submit, close, "UPDATE_FLIGHT", request, reply -> {
                     var saved = child(reply, "flight");
                     result.setText(str(saved, "flightNumber") + " · " + route(saved) + " · " + str(saved, "status"));
@@ -475,15 +471,21 @@ final class FlightAdministration {
         });
         var hint = new JLabel("Flight times use local date and time with UTC offset, e.g. 2027-01-15T08:20:00+07:00.");
         hint.setForeground(new Color(65, 85, 110));
-        dialog.setMinimumSize(new Dimension(820, 480));
-        showDialog(dialog, Ui.page(Ui.stack(form, Box.createVerticalStrut(6), hint), leg.panel, null), submit, close);
+        dialog.setMinimumSize(new Dimension(560, 360));
+        showDialog(dialog, Ui.stack(metaForm, Box.createVerticalStrut(10), Ui.card(scheduleForm),
+            Box.createVerticalStrut(8), hint), submit, close);
     }
 
-    private void applyAirportEditor(JTable table, int column) {
-        if (airportCodes.isEmpty()) return;
+    private JComboBox<String> airportCombo(String selected) {
         var combo = new JComboBox<>(airportCodes.toArray(String[]::new));
         combo.setEditable(true);
-        table.getColumnModel().getColumn(column).setCellEditor(new DefaultCellEditor(combo));
+        combo.setSelectedItem(selected);
+        return combo;
+    }
+
+    private static String comboText(JComboBox<String> combo) {
+        Object value = combo.isEditable() ? combo.getEditor().getItem() : combo.getSelectedItem();
+        return value == null ? "" : value.toString();
     }
 
     private void save(JDialog dialog, JButton submit, JButton close, String handler, JsonObject request,
@@ -513,52 +515,6 @@ final class FlightAdministration {
         dialog.setVisible(true);
     }
 
-    private static JsonArray legs(Editor grid) {
-        var values = new JsonArray();
-        var rows = grid.values();
-        if (rows.isEmpty()) throw new IllegalArgumentException("Add at least one flight leg.");
-        for (int i = 0; i < rows.size(); i++) {
-            var row = rows.get(i);
-            int legNum = i + 1;
-            String from = upper(row.get(0));
-            String to = upper(row.get(1));
-            if (from.isEmpty() || to.isEmpty()) {
-                throw new IllegalArgumentException("Leg " + legNum + ": enter both origin and destination airports.");
-            }
-            if (from.equals(to)) {
-                throw new IllegalArgumentException("Leg " + legNum + ": origin and destination must be different.");
-            }
-            String depart = dateTime(row.get(2), "Leg " + legNum + " departure");
-            String arrive = dateTime(row.get(3), "Leg " + legNum + " arrival");
-            values.add(obj("position", legNum, "origin", from, "destination", to,
-                "departTime", depart, "arriveTime", arrive));
-        }
-        return values;
-    }
-
-    private static JsonArray fares(Editor grid) {
-        var values = new JsonArray();
-        var rows = grid.values();
-        if (rows.isEmpty()) throw new IllegalArgumentException("Add at least one segment fare.");
-        for (int i = 0; i < rows.size(); i++) {
-            var row = rows.get(i);
-            String label = "Fare row " + (i + 1);
-            String from = upper(row.get(0));
-            String to = upper(row.get(1));
-            String cabin = upper(row.get(2));
-            if (from.isEmpty() || to.isEmpty()) {
-                throw new IllegalArgumentException(label + ": enter both origin and destination airports.");
-            }
-            if (cabin.isEmpty()) {
-                throw new IllegalArgumentException(label + ": choose a class (ECONOMY, BUSINESS, or FIRST).");
-            }
-            values.add(obj("origin", from, "destination", to, "classType", cabin,
-                "seatCount", amount(row.get(3), label + " seat count"),
-                "price", amount(row.get(4), label + " fare")));
-        }
-        return values;
-    }
-
     private static String dateTime(String input, String field) {
         try {
             return OffsetDateTime.parse(input.replace(' ', 'T')).format(WIRE_TIME);
@@ -572,89 +528,6 @@ final class FlightAdministration {
             return OffsetDateTime.parse(value).format(DISPLAY_TIME);
         } catch (DateTimeException error) {
             return value;
-        }
-    }
-
-    private static String safeDate(String value) {
-        try {
-            return LocalDate.parse(value).toString();
-        } catch (DateTimeException error) {
-            return LocalDate.now().toString();
-        }
-    }
-
-    private static String cellText(DefaultTableModel model, int row, int column) {
-        Object value = model.getValueAt(row, column);
-        return value == null ? "" : value.toString().strip();
-    }
-
-    private static long amount(String text, String field) {
-        try {
-            long amount = Long.parseLong(text);
-            if (amount < 0) throw new NumberFormatException();
-            return amount;
-        } catch (NumberFormatException error) {
-            throw new IllegalArgumentException("Invalid " + field + ".");
-        }
-    }
-
-    private static final class Editor {
-        final JPanel panel;
-        final JTable table;
-        final DefaultTableModel model;
-        private Supplier<Object[]> template;
-        private boolean changed;
-        final boolean creating;
-
-        Editor(boolean creating, int max, String[] headers, Supplier<Object[]> template) {
-            this.creating = creating;
-            this.template = template;
-            table = Ui.table(headers);
-            model = new DefaultTableModel(headers, 0) {
-                @Override public void setValueAt(Object value, int row, int column) {
-                    var old = getValueAt(row, column);
-                    if (!Objects.toString(old, "").equals(Objects.toString(value, ""))) {
-                        super.setValueAt(value, row, column);
-                        changed = true;
-                    }
-                }
-            };
-            table.setModel(model);
-            table.putClientProperty("terminateEditOnFocusLost", true);
-            var buttons = Ui.row(Ui.button("Add row", () -> {
-                if (model.getRowCount() >= max || !finish()) return;
-                Object[] initial = this.template != null ? this.template.get() : new Object[headers.length];
-                model.addRow(initial);
-                int index = model.getRowCount() - 1;
-                table.setRowSelectionInterval(index, index);
-                table.scrollRectToVisible(table.getCellRect(index, 0, true));
-                changed = true;
-            }), Ui.button("Remove row", () -> {
-                int row = table.getSelectedRow();
-                if (row >= 0 && finish()) {
-                    model.removeRow(row);
-                    changed = true;
-                }
-            }));
-            panel = Ui.page(null, Ui.tableScroll(table, 220), buttons);
-        }
-
-        void setRowTemplate(Supplier<Object[]> template) { this.template = template; }
-        void add(Object... values) { model.addRow(values); }
-        boolean included() { return creating || changed; }
-        boolean finish() { return !table.isEditing() || table.getCellEditor().stopCellEditing(); }
-
-        List<List<String>> values() {
-            if (!finish()) throw new IllegalArgumentException("Invalid table entry.");
-            var result = new ArrayList<List<String>>();
-            for (int row = 0; row < model.getRowCount(); ++row) {
-                var columns = new ArrayList<String>();
-                for (int column = 0; column < model.getColumnCount(); ++column) {
-                    columns.add(cellText(model, row, column));
-                }
-                result.add(columns);
-            }
-            return result;
         }
     }
 }

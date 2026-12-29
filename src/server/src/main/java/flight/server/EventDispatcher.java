@@ -22,8 +22,7 @@ final class EventDispatcher implements Runnable {
             try {
                 var page=database.events(cursor,256);
                 for(var row:page) {
-                    queue.publish(new EventQueue.Event(Set.of(str(row,"userId")),child(row,"payload"),
-                        EventQueue.Delivery.STORED_NOTIFICATION));
+                    queue.publish(new EventQueue.Event(Set.of(str(row,"userId")),child(row,"payload")));
                     cursor++;
                 }
                 if(page.isEmpty()) database.awaitEvents(cursor);

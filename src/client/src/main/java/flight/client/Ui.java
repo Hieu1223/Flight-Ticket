@@ -23,7 +23,6 @@ final class Ui {
 
     static Color classBackground(String classType) {
         return switch (classType == null ? "" : classType) {
-            case "FIRST" -> new Color(254, 243, 199);
             case "BUSINESS" -> new Color(237, 233, 254);
             case "ECONOMY" -> new Color(224, 242, 254);
             default -> new Color(226, 232, 240);
@@ -32,7 +31,6 @@ final class Ui {
 
     static Color classForeground(String classType) {
         return switch (classType == null ? "" : classType) {
-            case "FIRST" -> new Color(146, 64, 14);
             case "BUSINESS" -> new Color(91, 33, 182);
             case "ECONOMY" -> new Color(3, 105, 161);
             default -> new Color(51, 65, 85);
@@ -41,7 +39,6 @@ final class Ui {
 
     static Color classAccent(String classType) {
         return switch (classType == null ? "" : classType) {
-            case "FIRST" -> new Color(146, 64, 14);
             case "BUSINESS" -> new Color(67, 56, 202);
             case "ECONOMY" -> new Color(22, 88, 148);
             default -> INK;

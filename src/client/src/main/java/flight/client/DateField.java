@@ -1,7 +1,6 @@
 package flight.client;
 
 import javax.swing.*;
-import javax.swing.table.TableCellEditor;
 import java.awt.*;
 import java.awt.event.ActionListener;
 import java.time.DateTimeException;
@@ -198,30 +197,5 @@ final class DateField extends JPanel {
         if (period.getYear() < 1 || period.getYear() > 9999) return;
         year.setSelectedItem(period.getYear());
         month.setSelectedIndex(period.getMonthValue() - 1);
-    }
-
-    static final class TimeEditor extends AbstractCellEditor implements TableCellEditor {
-        private final DateField date = new DateField("", 9);
-        private final JTextField time = Ui.text("", 13);
-        private final JPanel fields = new JPanel(new FlowLayout(FlowLayout.LEADING, 4, 2));
-
-        TimeEditor() {
-            fields.setOpaque(false);
-            time.setToolTipText("HH:mm:ss+07:00");
-            fields.add(date);
-            fields.add(time);
-        }
-
-        @Override public Object getCellEditorValue() {
-            if (date.getText().isBlank() && time.getText().isBlank()) return "";
-            return date.getText().strip() + "T" + time.getText().strip();
-        }
-
-        @Override public Component getTableCellEditorComponent(JTable table, Object value, boolean selected, int row, int column) {
-            String stamp = value == null ? "" : value.toString();
-            date.setText(stamp.length() >= 10 ? stamp.substring(0, 10) : "");
-            time.setText(stamp.length() > 11 ? stamp.substring(11) : "");
-            return fields;
-        }
     }
 }

@@ -31,14 +31,6 @@ final class FlightDetails {
         body.setBorder(new EmptyBorder(12, 16, 12, 16));
         body.add(summaryForm(flight, selectedOffer));
 
-        // Journey legs table
-        var legs = rows(flight, "legs");
-        if (!legs.isEmpty()) {
-            body.add(Box.createVerticalStrut(10));
-            body.add(sectionLabel("Journey legs"));
-            body.add(legsScroll(legs));
-        }
-
         // All cabin classes & fares
         var classes = rows(flight, "classes");
         if (!classes.isEmpty()) {
@@ -89,13 +81,6 @@ final class FlightDetails {
         body.setBorder(new EmptyBorder(12, 16, 12, 16));
         body.add(summaryForm(flight, null));
 
-        var legs = rows(flight, "legs");
-        if (!legs.isEmpty()) {
-            body.add(Box.createVerticalStrut(10));
-            body.add(sectionLabel("Journey legs"));
-            body.add(legsScroll(legs));
-        }
-
         var classes = rows(flight, "classes");
         if (!classes.isEmpty()) {
             body.add(Box.createVerticalStrut(10));
@@ -103,25 +88,22 @@ final class FlightDetails {
             body.add(classesScroll(classes, "", 0));
         }
 
-        if (flight.has("segmentFares") && flight.get("segmentFares").isJsonArray()) {
-            var segFares = rows(flight, "segmentFares");
-            if (!segFares.isEmpty()) {
+        if (flight.has("fares") && flight.get("fares").isJsonArray()) {
+            var configuredFares = rows(flight, "fares");
+            if (!configuredFares.isEmpty()) {
                 body.add(Box.createVerticalStrut(10));
-                body.add(sectionLabel("Segment fares"));
-                String[] cols = {"Origin", "Destination", "Class", "Capacity", "Fare"};
+                body.add(sectionLabel("Configured fares"));
+                String[] cols = {"Class", "Capacity", "Fare"};
                 var table = Ui.table(cols);
-                Ui.model(table, cols, segFares.stream().map(row -> new Object[]{
-                    str(row, "origin"), str(row, "destination"), str(row, "classType"),
-                    num(row, "seatCount"), vnd(num(row, "price"))}).toList());
-                int[] segWidths = {75, 95, 110, 80, 155};
-                for (int i = 0; i < segWidths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(segWidths[i]);
-                table.getColumnModel().getColumn(0).setCellRenderer(Ui.centerRenderer());
-                table.getColumnModel().getColumn(1).setCellRenderer(Ui.centerRenderer());
-                table.getColumnModel().getColumn(2).setCellRenderer(Ui.classRenderer());
-                table.getColumnModel().getColumn(3).setCellRenderer(Ui.rightRenderer());
-                table.getColumnModel().getColumn(4).setCellRenderer(Ui.rightRenderer());
+                Ui.model(table, cols, configuredFares.stream().map(row -> new Object[]{
+                    str(row, "classType"), num(row, "seatCount"), vnd(num(row, "price"))}).toList());
+                int[] fareWidths = {140, 90, 180};
+                for (int i = 0; i < fareWidths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(fareWidths[i]);
+                table.getColumnModel().getColumn(0).setCellRenderer(Ui.classRenderer());
+                table.getColumnModel().getColumn(1).setCellRenderer(Ui.rightRenderer());
+                table.getColumnModel().getColumn(2).setCellRenderer(Ui.rightRenderer());
                 var pane = new JScrollPane(table);
-                pane.setPreferredSize(new Dimension(560, Math.min(140, 34 + segFares.size() * 30)));
+                pane.setPreferredSize(new Dimension(560, Math.min(125, 34 + configuredFares.size() * 30)));
                 pane.setAlignmentX(Component.LEFT_ALIGNMENT);
                 body.add(pane);
             }
@@ -156,25 +138,6 @@ final class FlightDetails {
         label.setBorder(new EmptyBorder(0, 0, 4, 0));
         label.setAlignmentX(Component.LEFT_ALIGNMENT);
         return label;
-    }
-
-    private static JScrollPane legsScroll(java.util.List<JsonObject> legs) {
-        String[] cols = {"Leg", "Origin", "Destination", "Departure", "Arrival"};
-        var table = Ui.table(cols);
-        Ui.model(table, cols, legs.stream().map(leg -> new Object[]{
-            num(leg, "position"), str(leg, "origin"), str(leg, "destination"),
-            Ui.formatFlightTime(str(leg, "departTime")), Ui.formatFlightTime(str(leg, "arriveTime"))}).toList());
-        int[] widths = {48, 72, 92, 155, 155};
-        for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-        table.getColumnModel().getColumn(0).setCellRenderer(Ui.centerRenderer());
-        table.getColumnModel().getColumn(1).setCellRenderer(Ui.centerRenderer());
-        table.getColumnModel().getColumn(2).setCellRenderer(Ui.centerRenderer());
-        table.getColumnModel().getColumn(3).setCellRenderer(Ui.centerRenderer());
-        table.getColumnModel().getColumn(4).setCellRenderer(Ui.centerRenderer());
-        var pane = new JScrollPane(table);
-        pane.setPreferredSize(new Dimension(560, Math.min(130, 34 + legs.size() * 30)));
-        pane.setAlignmentX(Component.LEFT_ALIGNMENT);
-        return pane;
     }
 
     private static JScrollPane classesScroll(java.util.List<JsonObject> classes, String highlightCabin, int minSeats) {

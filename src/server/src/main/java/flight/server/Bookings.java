@@ -55,8 +55,7 @@ final class Bookings {
                     ||!time(str(snapshot,"departTime")).isAfter(time(str(previous,"arriveTime"))))
                     throw error(400,"E_INVALID_ITINERARY");
             }
-            for(var seat:route.seats())
-                if(planned.merge(seat,(long)travelers.size(),Long::sum)>route.available()) throw error(409,"E_SOLD_OUT");
+            if(planned.merge(route.seatKey(),(long)travelers.size(),Long::sum)>route.available()) throw error(409,"E_SOLD_OUT");
             flights.add(snapshot);
             choices.add(route);
         }
@@ -93,7 +92,6 @@ final class Bookings {
                     "sequence",i+1,
                     "status","OPEN",
                     "unitPrice",farePrice,
-                    "seatKeys",arr(choice.seats().toArray()),
                     "flight",flightInfo));
             }
             bookingTotal+=ticketTotal;
@@ -190,10 +188,9 @@ final class Bookings {
 
     private static long release(JsonObject state,JsonObject coupon) {
         var sold=child(state,"sold");
-        for(var value:items(coupon,"seatKeys")) {
-            String key=value.getAsString();
-            sold.addProperty(key,num(sold,key)-1);
-        }
+        var flight=child(coupon,"flight");
+        String key=str(flight,"flightId")+"/"+str(flight,"classType");
+        sold.addProperty(key,Math.max(0,num(sold,key)-1));
         coupon.addProperty("status","CANCELLED");
         return num(coupon,"unitPrice");
     }
@@ -216,7 +213,6 @@ final class Bookings {
         var coupons=rows(ticket,"coupons");
         for(var coupon:coupons) {
             coupon.addProperty("status",couponStatus(coupon));
-            coupon.remove("seatKeys");
         }
         ticket.addProperty("status",aggregateTicketStatus(coupons));
         return ticket;

@@ -18,7 +18,7 @@ import static flight.client.Jsons.*;
 
 final class FlightSearch {
     private static final String[] COLUMNS = {"Flight", "Airline", "Time", "Class", "Price", "Seats"};
-    private static final List<String> CABIN_ORDER = List.of("ECONOMY", "BUSINESS", "FIRST");
+    private static final List<String> CABIN_ORDER = List.of("ECONOMY", "BUSINESS");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM/uuuu");
     private static final int PAGE_SIZE = 10;
@@ -39,7 +39,6 @@ final class FlightSearch {
     private final JRadioButton returnTrip = new JRadioButton("Return");
     private final JCheckBox economyFilter = new JCheckBox("Economy", true);
     private final JCheckBox businessFilter = new JCheckBox("Business", true);
-    private final JCheckBox firstFilter = new JCheckBox("First", true);
     private final JTable flights = Ui.table(COLUMNS);
     private final JLabel tripTitle = Ui.title("Selection");
     private final JLabel tripTotal = new JLabel("");
@@ -77,7 +76,7 @@ final class FlightSearch {
         trip.add(returnTrip);
         oneWay.addActionListener(event -> changeTripType());
         returnTrip.addActionListener(event -> changeTripType());
-        for (var box : List.of(economyFilter, businessFilter, firstFilter)) {
+        for (var box : List.of(economyFilter, businessFilter)) {
             box.setOpaque(false);
             box.setFont(Ui.FONT);
             box.addActionListener(event -> applyClassFilter());
@@ -87,7 +86,7 @@ final class FlightSearch {
         flights.setIntercellSpacing(new Dimension(0, 0));
         configureFlightTable();
         select.setToolTipText("Add the selected fare to your trip");
-        details.setToolTipText("View flight details, legs, and all cabin classes (or double-click a row)");
+        details.setToolTipText("View flight details and cabin classes (or double-click a row)");
         compare.setToolTipText("Compare selected flights, or all flights in the current search");
         continueBooking.setToolTipText("Proceed to passenger details and payment");
         cancelChange.setToolTipText("Cancel changing this ticket and return to normal search");
@@ -178,7 +177,7 @@ final class FlightSearch {
 
         var filterBar = new JPanel(new BorderLayout(10, 0));
         filterBar.setOpaque(false);
-        filterBar.add(Ui.row(new JLabel("Class"), economyFilter, businessFilter, firstFilter), BorderLayout.WEST);
+        filterBar.add(Ui.row(new JLabel("Class"), economyFilter, businessFilter), BorderLayout.WEST);
         filterBar.add(Ui.primaryButton("Search", this::search), BorderLayout.EAST);
 
         var controls = Ui.stack(
@@ -336,7 +335,6 @@ final class FlightSearch {
         oneWay.setSelected(true);
         economyFilter.setSelected(true);
         businessFilter.setSelected(true);
-        firstFilter.setSelected(true);
         outboundDateLabel.setText("Date");
         returnDateField.setVisible(false);
         passengers.setValue(1);
@@ -455,13 +453,12 @@ final class FlightSearch {
         return switch (cabinType) {
             case "ECONOMY" -> economyFilter.isSelected();
             case "BUSINESS" -> businessFilter.isSelected();
-            case "FIRST" -> firstFilter.isSelected();
             default -> true;
         };
     }
 
     private boolean anyClassSelected() {
-        return economyFilter.isSelected() || businessFilter.isSelected() || firstFilter.isSelected();
+        return economyFilter.isSelected() || businessFilter.isSelected();
     }
 
     private void applyClassFilter() {
@@ -878,10 +875,7 @@ final class FlightSearch {
             var ids = new JsonArray();
             for (var flight : chosen) ids.add(str(flight, "flightId"));
             var fullFlights = rows(window.call("GET_FLIGHT", obj("flightIds", ids)), "flights");
-            var statistics = new ArrayList<JsonObject>();
-            for (String sampling : List.of("MIN", "AVERAGE", "MAX")) {
-                statistics.add(window.call("GET_FLIGHT_STATS", obj("filter", criteria, "sampling", sampling)));
-            }
+            var statistics = window.call("GET_FLIGHT_STATS", obj("filter", criteria));
             return buildComparison(fullFlights, statistics, activeCabins);
         }, data -> {
             var table = Ui.table(data.columns());
@@ -905,7 +899,7 @@ final class FlightSearch {
 
     private record ComparisonTable(String[] columns, List<Object[]> rows, boolean[][] best, int flightCount) {}
 
-    private static ComparisonTable buildComparison(List<JsonObject> fullFlights, List<JsonObject> benchmark,
+    private static ComparisonTable buildComparison(List<JsonObject> fullFlights, JsonObject benchmark,
                                                    List<String> activeCabins) {
         int n = fullFlights.size();
         int totalCols = 1 + n + 3;
@@ -992,15 +986,17 @@ final class FlightSearch {
         row[3 + flightCount] = "";
     }
 
-    private static void fillStats(Object[] row, int flightCount, List<JsonObject> stats, String kind, String cabin) {
+    private static void fillStats(Object[] row, int flightCount, JsonObject stats, String kind, String cabin) {
         fillStatsBlanks(row, flightCount);
-        for (int i = 0; i < stats.size(); ++i) {
-            for (var value : rows(stats.get(i), "stats")) {
-                if (str(value, "metric").equals(kind) && str(value, "classType").equals(cabin)) {
+        var keys = new String[]{"min", "average", "max"};
+        for (var value : rows(stats, "stats")) {
+            if (str(value, "metric").equals(kind) && str(value, "classType").equals(cabin)) {
+                for (int i = 0; i < keys.length; ++i) {
+                    var key = keys[i];
                     row[1 + flightCount + i] = switch (kind) {
-                        case "FARE" -> vnd(num(value, "value"));
-                        case "DURATION" -> time(Math.round(value.get("value").getAsDouble()));
-                        default -> str(value, "value");
+                        case "FARE" -> vnd(num(value, key));
+                        case "DURATION" -> time(Math.round(value.get(key).getAsDouble()));
+                        default -> str(value, key);
                     };
                 }
             }
@@ -1078,9 +1074,9 @@ final class FlightSearch {
         }
         var original = exchange;
         window.submit(() -> {
-            var details = new ArrayList<JsonObject>();
-            for (var fare : selected) details.add(detail(fare.id()));
-            return new Checkout(window, selected, details, original, travelers, num(window.call("GET_BALANCE"), "balance"));
+            long bal = num(window.call("GET_BALANCE"), "balance");
+            SwingUtilities.invokeLater(() -> window.updateBalance(bal));
+            return new Checkout(window, selected, original, travelers, bal);
         }, checkout -> checkout.show(() -> {
             clearTrip();
             window.showTickets();
